@@ -18,9 +18,9 @@
             id="btn-status"
             class="status-pill status-checking"
             type="button"
-            title="Click to re-check Roll20 tab connection"
+            title="Click to re-check Foundry VTT / Roll20 tab connection"
           >
-            Checking Roll20...
+            Checking VTT...
           </button>
           <button
             id="btn-sidepanel"
@@ -135,12 +135,20 @@
               <option value="gm">Whisper GM</option>
             </select>
           </label>
+          <label class="field" title="Choose target VTT tab (Auto prioritizes Foundry VTT or Roll20 in the same browser window)">
+            <span>VTT</span>
+            <select id="select-vtt-target">
+              <option value="auto">Auto</option>
+              <option value="fvtt">Foundry</option>
+              <option value="roll20">Roll20</option>
+            </select>
+          </label>
         </div>
 
         <div id="class-toggles" class="toggle-row class-toggle-row"></div>
 
         <div class="toggle-row">
-          <label class="check-pill check-class-green" title="Automatically adjust rolls clicked directly via Beyond20 on D&amp;D Beyond">
+          <label class="check-pill check-class-green" title="Automatically adjust rolls clicked directly via Beyond20 on D&amp;D Beyond (Roll20 &amp; Foundry VTT)">
             <input id="check-intercept-b20" type="checkbox" checked />
             <span>Intercept Beyond20</span>
           </label>
@@ -156,7 +164,7 @@
             <input id="check-sort-orb" type="checkbox" />
             <span>Sort Orb d8s</span>
           </label>
-          <label class="check-pill" title="Append &amp;{tracker} when rolling Initiative">
+          <label class="check-pill" title="Send Initiative to Roll20 Turn Tracker or Foundry VTT Combat Tracker">
             <input id="check-tracker" type="checkbox" checked />
             <span>Init → Tracker</span>
           </label>
@@ -250,7 +258,7 @@
           <button id="btn-clear-log" class="ghost-btn" type="button">Clear</button>
         </div>
         <div id="roll-log" class="roll-log">
-          <p class="empty-log">Click any spell, attack, skill, save, or feature above to post to Roll20.</p>
+          <p class="empty-log">Click any spell, attack, skill, save, or feature above to post to Foundry VTT or Roll20.</p>
         </div>
       </section>
     </div>

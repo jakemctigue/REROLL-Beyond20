@@ -706,6 +706,7 @@
     return {
       characterId,
       characterName: data.name || null,
+      avatarUrl: data.decorations?.avatarUrl || data.avatarUrl || null,
       species: data.race?.fullName || data.race?.baseName || null,
       classes: parsedClasses,
       classesText: classParts.join(" / ") || null,
@@ -1169,9 +1170,20 @@
       }
     }
 
+    const avatarEl = document.querySelector(
+      ".ddbc-character-avatar__portrait, .ct-character-tidbits__avatar, img[class*='avatar']"
+    );
+    let avatarUrl = avatarEl?.getAttribute("src") || null;
+    if (!avatarUrl && avatarEl) {
+      const bg = window.getComputedStyle?.(avatarEl)?.backgroundImage || "";
+      const bgMatch = bg.match(/url\(["']?([^"')]+)["']?\)/i);
+      if (bgMatch) avatarUrl = bgMatch[1];
+    }
+
     return {
       characterId,
       characterName,
+      avatarUrl,
       species,
       classesText,
       level,
@@ -1310,6 +1322,7 @@
       syncedAt: new Date().toISOString(),
       characterId: d.characterId || a.characterId || null,
       characterName: d.characterName || a.characterName || null,
+      avatarUrl: a.avatarUrl || d.avatarUrl || null,
       species: d.species || a.species || null,
       classes: Array.isArray(a.classes) ? a.classes : [],
       classesText: d.classesText || a.classesText || null,

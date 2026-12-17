@@ -5,13 +5,19 @@ import { fileURLToPath } from "node:url";
 
 import {
   CHROMATIC_DAMAGE_TYPES,
+  DAMAGE_FLAGS,
   ROLL_MODES,
+  buildFoundryRollData,
   cleanRangeText,
   computeBladesingerStats,
   computeCharacterStats,
   formatDamageRoll,
   formatOrdinal,
+  macroToFoundryPayload,
   parseDefaultTemplateMacro,
+  renderBeyond20FoundryCardHtml,
+  renderBeyond20FoundryRollSpan,
+  renderFoundryTooltipHtml,
   rollChromaticOrbDice,
   rollCheckD20,
   rollD20,
@@ -22,8 +28,10 @@ import {
   rollSheetSpell,
   rollSpell,
   rollWeaponAttack,
+  transformBeyond20FvttRequest,
   transformBeyond20Macro,
 } from "../src/dice-engine.mjs";
+import { postPayloadToFoundry } from "../src/fvtt-page.js";
 import {
   GRIM_HOLLOW_2024_WEAPONS,
   PHB_2024_WEAPONS,
@@ -86,22 +94,35 @@ function assertCleanMacro(macro, ctx) {
   }
 }
 
-// 1. Manifest V3 v0.7.1-beta (REROLL for beyond20) & PNG Icons validation
+// 1. Manifest V3 v0.8.0-beta (REROLL for beyond20) & PNG Icons validation
 {
   const manifestPath = path.join(rootDir, "manifest.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   assert.equal(manifest.manifest_version, 3, "manifest_version must be 3");
   assert.equal(manifest.name, "REROLL for beyond20", "manifest.name must be REROLL for beyond20");
-  assert.equal(manifest.version, "0.7.1", "manifest.version must be 0.7.1");
-  assert.equal(manifest.version_name, "0.7.1-beta", "manifest.version_name must be 0.7.1-beta");
+  assert.equal(manifest.version, "0.8.0", "manifest.version must be 0.8.0");
+  assert.equal(manifest.version_name, "0.8.0-beta", "manifest.version_name must be 0.8.0-beta");
   assert.match(manifest.version, /^\d+(\.\d+){0,3}$/, "MV3 version must be numeric dot-separated");
+  assert.ok(
+    (manifest.permissions || []).includes("scripting"),
+    "manifest.json permissions must include scripting for Foundry VTT tab auto-attach"
+  );
+  assert.ok(
+    (manifest.content_scripts || []).some((cs) => (cs.js || []).includes("src/fvtt-content.js")),
+    "manifest.json content_scripts must include src/fvtt-content.js"
+  );
   assert.ok(
     (manifest.web_accessible_resources?.[0]?.resources || []).includes("src/rules-2025.mjs"),
     "manifest.json web_accessible_resources must include src/rules-2025.mjs"
   );
   assert.ok(
-    (manifest.web_accessible_resources?.[0]?.matches || []).includes("*://app.roll20.net/*"),
-    "manifest.json web_accessible_resources must include *://app.roll20.net/* for Roll20 interceptor"
+    (manifest.web_accessible_resources?.[0]?.resources || []).includes("src/fvtt-page.js"),
+    "manifest.json web_accessible_resources must include src/fvtt-page.js"
+  );
+  const warMatches = manifest.web_accessible_resources?.[0]?.matches || [];
+  assert.ok(
+    warMatches.includes("*://*/*") || warMatches.includes("*://app.roll20.net/*"),
+    "manifest.json web_accessible_resources must cover Roll20 and Foundry VTT hosts"
   );
 
   const referencedPaths = [
@@ -125,7 +146,7 @@ function assertCleanMacro(macro, ctx) {
       assert.equal(buf[3], 0x47, `${rel} invalid PNG byte 3`);
     }
   }
-  console.log("[PASS] Manifest V3 v0.7.1-beta (REROLL for beyond20) structure, web_accessible_resources, and PNG icons verified.");
+  console.log("[PASS] Manifest V3 v0.8.0-beta (REROLL for beyond20) structure, Foundry VTT scripts, web_accessible_resources, and PNG icons verified.");
 }
 
 // 2. Monte Carlo verification: Best-of-2 d20, Uncapped Best-of-3 Damage, 100% Chromatic Orb Doubles
@@ -1464,6 +1485,420 @@ function assertCleanMacro(macro, ctx) {
   assert.ok(!txAtkNoG.macro.includes("1d4"), `Intercepted Attack must ignore Guidance: ${txAtkNoG.macro}`);
 
   console.log("[PASS] Guidance (+1d4) switch verified on Ability Checks, Skills, Initiative, and Beyond20 interception (excluded from Saves & Attacks).");
+}
+
+// 11. Foundry VTT Compatibility & Exact Beyond20 Parity (Roll Data, HTML Cards, Live Interception, V14 & V11 ChatMessage)
+{
+  // 11a. buildFoundryRollData terms, negative modifiers, Bless/Guidance _critical_faces=20 isolation, crit/fail colors
+  const negD20 = buildFoundryRollData("1d20 - 1", "(14) - 1", 13, {
+    criticalFaces: 20,
+    criticalLimit: 20,
+  });
+  assert.equal(negD20.formula, "1d20 - 1");
+  assert.equal(negD20.total, 13);
+  assert.equal(negD20.terms.length, 3);
+  assert.equal(negD20.terms[0].class, "Die");
+  assert.equal(negD20.terms[0].results[0].result, 14);
+  assert.equal(negD20.terms[1].operator, "-");
+  assert.equal(negD20.terms[2].number, 1);
+
+  // Guidance/Bless 1d4 rolling 4 or 1 MUST NOT trigger crit/fail on a d20 roll
+  const d20WithMaxD4 = buildFoundryRollData("1d20 + 5 + 1d4", "(12) + 5 + (4)", 21, {
+    criticalFaces: 20,
+    criticalLimit: 20,
+  });
+  assert.equal(d20WithMaxD4._rerollMeta.isCritHit, false, "1d4 max must not color d20 roll green");
+  assert.equal(d20WithMaxD4._rerollMeta.isCritFail, false);
+  const d20WithMinD4 = buildFoundryRollData("1d20 + 5 + 1d4", "(12) + 5 + (1)", 18, {
+    criticalFaces: 20,
+    criticalLimit: 20,
+  });
+  assert.equal(d20WithMinD4._rerollMeta.isCritFail, false, "1d4 min must not color d20 roll red");
+
+  // Expanded crit threshold (19) highlights green
+  const crit19 = buildFoundryRollData("1d20 + 7", "(19) + 7", 26, {
+    criticalFaces: 20,
+    criticalLimit: 19,
+  });
+  assert.equal(crit19._rerollMeta.isCritHit, true);
+  assert.ok(renderBeyond20FoundryRollSpan(crit19).includes("beyond20-roll-detail-crit"));
+
+  // Multi-die damage rolling both max and 1 gets crit-fail (blue)
+  const mixedDmg = buildFoundryRollData("3d8", "(8 + 1 + 5)", 14);
+  assert.equal(mixedDmg._rerollMeta.isCritHit, true);
+  assert.equal(mixedDmg._rerollMeta.isCritFail, true);
+  assert.ok(renderBeyond20FoundryRollSpan(mixedDmg).includes("beyond20-roll-detail-crit-fail"));
+
+  // Discarded die gets beyond20-roll-detail-discarded
+  const discRoll = buildFoundryRollData("1d20 + 6", "(7) + 6", 13, {
+    discarded: true,
+    criticalFaces: 20,
+    criticalLimit: 20,
+  });
+  assert.ok(renderBeyond20FoundryRollSpan(discRoll).includes("beyond20-roll-detail-discarded"));
+
+  // 11b. REROLL roll functions attach foundryPayload & render exact Beyond20 HTML cards
+  const stats = computeCharacterStats({ level: 11, spellAbility: "INT", spellScore: 20 });
+  const orbRes = rollSpell({
+    spellId: "chromatic_orb",
+    stats,
+    characterName: "Sassette",
+    avatarUrl: "https://example.com/sassette.png",
+    mode: "crit2",
+    slotLevel: 2,
+    damageType: "Cold",
+  });
+  assert.ok(orbRes.foundryPayload, "rollSpell must attach foundryPayload");
+  assert.equal(orbRes.foundryPayload.title, "Chromatic Orb");
+  assert.equal(orbRes.foundryPayload.attackRolls.length, 2);
+  assert.equal(orbRes.foundryPayload.attackRolls[0].terms[0].results[0].result, 20);
+  assert.equal(orbRes.foundryPayload.attackRolls[0]._rerollMeta.discarded, false);
+  assert.equal(orbRes.foundryPayload.attackRolls[1]._rerollMeta.discarded, true);
+  const orbHtml = renderBeyond20FoundryCardHtml(orbRes.foundryPayload);
+  assert.ok(orbHtml.includes('class="beyond20-message"'));
+  assert.ok(orbHtml.includes('class="beyond20-character-avatar"'));
+  assert.ok(orbHtml.includes("beyond20-roll-cells"));
+  assert.ok(orbHtml.includes("beyond20-roll-detail-crit"));
+  assert.ok(orbHtml.includes("beyond20-roll-detail-discarded"));
+  assert.ok(orbHtml.includes("Cold Damage:"));
+  assert.ok(orbHtml.includes("Cold Critical Damage:"));
+  assert.ok(orbHtml.includes("beyond20-critical-damage"));
+  assert.ok(!orbHtml.includes("1d0") && !orbHtml.includes("kh"), "No hidden roll formula leak in Foundry HTML");
+
+  // Healing spell (.beyond20-healing) & Utility spell (<details open>)
+  const healRes = rollSheetSpell({
+    spell: {
+      name: "Cure Wounds",
+      level: 1,
+      school: "Abjuration",
+      range: "Touch",
+      rollKind: "heal",
+      damageFormula: "2d8",
+      damageType: "Healing",
+      addSpellMod: true,
+      description: "A creature you touch regains hit points.",
+    },
+    stats,
+    characterName: "Sassette",
+  });
+  const healHtml = renderBeyond20FoundryCardHtml(healRes.foundryPayload);
+  assert.ok(healHtml.includes("beyond20-healing"));
+  assert.ok(healHtml.includes("Healing:"));
+
+  const utilRes = rollSheetSpell({
+    spell: {
+      name: "Shield",
+      level: 1,
+      school: "Abjuration",
+      range: "Self",
+      castingTime: "1 Reaction",
+      duration: "1 Round",
+      components: "V, S",
+      rollKind: "utility",
+      description: "An imperceptible barrier of magical force protects you (+5 AC).",
+    },
+    stats,
+    characterName: "Sassette",
+  });
+  const utilHtml = renderBeyond20FoundryCardHtml(utilRes.foundryPayload);
+  assert.ok(utilHtml.includes("<details open>"));
+  assert.ok(utilHtml.includes("Casting Time"));
+
+  // Versatile + Multi-damage weapon (Rao, Holy Avenger) renders Beyond20 Foundry Totals & Combined
+  const raoWeapon = {
+    name: "Rao, Holy Avenger",
+    attackType: "Melee Weapon",
+    range: "5ft.",
+    toHit: 14,
+    damageFormula: "1d8 + 10",
+    versatileDamageFormula: "1d10 + 10",
+    damageType: "Slashing",
+    extraDamages: [
+      { formula: "2d10", type: "Radiant (Against Fiends Or Undead)", conditional: false },
+      { formula: "1d8", type: "Radiant", conditional: false },
+    ],
+    mastery: "Sap",
+  };
+  const raoRes = rollWeaponAttack({
+    weapon: raoWeapon,
+    stats,
+    characterName: "Saer Zanshin",
+    mode: "crit1",
+  });
+  const raoHtml = renderBeyond20FoundryCardHtml(raoRes.foundryPayload);
+  assert.ok(raoHtml.includes("Mastery: </b><span>Sap</span>"));
+  assert.ok(raoHtml.includes("beyond20-total-damage"));
+  assert.ok(raoHtml.includes("1-Handed Damage:"));
+  assert.ok(raoHtml.includes("2-Handed Damage:"));
+  assert.ok(raoHtml.includes("beyond20-combined-damage"));
+  assert.ok(raoHtml.includes("Total 1 Handed Combined:"));
+  assert.ok(raoHtml.includes("Total 2 Handed Combined:"));
+
+  // Checks, Guidance (+1d4) & Initiative in Foundry Payload
+  const arcanaG = rollD20Check({
+    title: "Arcana (+10)",
+    bonus: 10,
+    characterName: "Sassette",
+    mode: "normal",
+    guidance: true,
+  });
+  assert.equal(arcanaG.foundryPayload.title, "Arcana (+10)");
+  assert.equal(arcanaG.foundryPayload.attackRolls[0].formula, "1d20 + 10 + 1d4");
+
+  const initG = rollD20Check({
+    title: "Initiative (+3)",
+    bonus: 3,
+    characterName: "Sassette",
+    mode: "normal",
+    guidance: true,
+    includeTracker: true,
+  });
+  assert.equal(initG.foundryPayload.isInitiative, true);
+  assert.equal(initG.foundryPayload.includeTracker, true);
+  assert.equal(initG.foundryPayload.initiativeTotal, initG.attack.total);
+
+  // 11c. Live Beyond20 Foundry VTT Request Interceptor (`transformBeyond20FvttRequest`)
+  // 500x Chromatic Orb casts -> 100% matching doubles + 1 low outlier (2–3) on Slot 2 (4d8)
+  for (let i = 0; i < 500; i++) {
+    const txOrb = transformBeyond20FvttRequest(
+      {
+        action: "roll",
+        type: "spell-attack",
+        name: "Chromatic Orb",
+        "level-school": "1st Level Evocation",
+        "cast-at": "2nd",
+        range: "90ft.",
+        "casting-time": "1 Action",
+        duration: "Instantaneous",
+        components: "V, S, M",
+        description: "You hurl an orb of energy.",
+        rollAttack: true,
+        rollDamage: true,
+        "to-hit": "+7",
+        damages: ["4d8"],
+        "damage-types": ["Cold"],
+        "critical-damages": ["4d8"],
+        "critical-damage-types": ["Cold"],
+        advantage: 0,
+        whisper: 0,
+        character: { name: "Sassette", type: "Character", avatar: "https://example.com/s.png", settings: {} },
+      },
+      { mode: "normal" }
+    );
+    assert.equal(txOrb.handled, true);
+    const dmgFaces = txOrb.payload.damageRolls[0].rollData.terms[0].results.map((r) => r.result);
+    assert.equal(dmgFaces.length, 4);
+    assert.ok(new Set(dmgFaces).size < dmgFaces.length, `Intercepted FVTT Chromatic Orb missing doubles: ${dmgFaces}`);
+    assert.ok(dmgFaces.some((f) => f === 2 || f === 3), `Intercepted FVTT Slot 2 Orb missing 2–3 low outlier: ${dmgFaces}`);
+  }
+
+  // Intercepted Finger of Death (7d8 -> 2 low outliers of 2–3)
+  const txFod = transformBeyond20FvttRequest(
+    {
+      action: "roll",
+      type: "spell-attack",
+      name: "Finger of Death",
+      "level-school": "7th Level Necromancy",
+      range: "60ft.",
+      "save-ability": "Constitution",
+      "save-dc": "17",
+      rollAttack: false,
+      rollDamage: true,
+      damages: ["7d8 + 30"],
+      "damage-types": ["Necrotic"],
+      character: { name: "Sassette", type: "Character", settings: {} },
+    },
+    { mode: "normal" }
+  );
+  assert.equal(txFod.handled, true);
+  const fodFaces = txFod.payload.damageRolls[0].rollData.terms[0].results.map((r) => r.result);
+  assert.equal(fodFaces.length, 7);
+  assert.ok(fodFaces.filter((f) => f >= 2 && f <= 3).length >= 2, `Intercepted FVTT Finger of Death needs >=2 low d8s: ${fodFaces}`);
+
+  // Intercepted Forced Crit on Versatile Weapon generates Critical Damage + Combined Totals
+  const txRaoCrit = transformBeyond20FvttRequest(
+    {
+      action: "roll",
+      type: "attack",
+      name: "Rao, Holy Avenger",
+      rollAttack: true,
+      rollDamage: true,
+      is_versatile: true,
+      "to-hit": "+14",
+      damages: ["1d8 + 10", "1d10 + 10", "2d10", "1d8"],
+      "damage-types": ["Slashing (1-Hand)", "Slashing (2-Hand)", "Radiant (Against Fiends Or Undead)", "Radiant"],
+      "critical-damages": ["1d8", "1d10", "2d10", "1d8"],
+      "critical-damage-types": ["Slashing (1-Hand)", "Slashing (2-Hand)", "Radiant (Against Fiends Or Undead)", "Radiant"],
+      character: { name: "Saer Zanshin", type: "Character", settings: {} },
+    },
+    { mode: "crit1" }
+  );
+  assert.equal(txRaoCrit.handled, true);
+  assert.equal(txRaoCrit.payload.attackRolls[0].terms[0].results[0].result, 20);
+  assert.ok(txRaoCrit.payload.damageRolls.some((d) => (d.flags & DAMAGE_FLAGS.CRITICAL) !== 0));
+  assert.ok(txRaoCrit.payload.totalRolls.some((t) => t.label === "Total 1 Handed Combined"));
+  assert.ok(txRaoCrit.payload.totalRolls.some((t) => t.label === "Total 2 Handed Combined"));
+
+  // Intercepted Skill & Initiative with Guidance (+1d4), duplicate 1d4 prevention, and Save/Attack exclusion
+  const txSkillG = transformBeyond20FvttRequest(
+    {
+      action: "roll",
+      type: "skill",
+      skill: "Perception",
+      modifier: "+5",
+      character: { name: "Sassette", type: "Character", settings: {} },
+    },
+    { mode: "normal", guidance: true }
+  );
+  assert.equal(txSkillG.handled, true);
+  assert.equal(txSkillG.payload.attackRolls[0].formula, "1d20 + 5 + 1d4");
+
+  const txSkillDup = transformBeyond20FvttRequest(
+    {
+      action: "roll",
+      type: "skill",
+      skill: "Perception",
+      modifier: "+5",
+      character: { name: "Sassette", type: "Character", settings: { "custom-roll-dice": "1d4" } },
+    },
+    { mode: "normal", guidance: true }
+  );
+  assert.equal((txSkillDup.payload.attackRolls[0].formula.match(/1d4/g) || []).length, 1, "Must not duplicate 1d4");
+
+  const txInitG = transformBeyond20FvttRequest(
+    {
+      action: "roll",
+      type: "initiative",
+      initiative: "+3",
+      character: { name: "Sassette", type: "Character", settings: {} },
+    },
+    { mode: "normal", guidance: true, includeTracker: true }
+  );
+  assert.equal(txInitG.payload.isInitiative, true);
+  assert.equal(txInitG.payload.includeTracker, true);
+  assert.equal(txInitG.payload.attackRolls[0].formula, "1d20 + 3 + 1d4");
+
+  const txSaveNoG = transformBeyond20FvttRequest(
+    {
+      action: "roll",
+      type: "saving-throw",
+      name: "Wisdom",
+      modifier: "+4",
+      character: { name: "Sassette", type: "Character", settings: {} },
+    },
+    { mode: "normal", guidance: true }
+  );
+  assert.ok(!txSaveNoG.payload.attackRolls[0].formula.includes("1d4"), "FVTT Saving Throw must ignore Guidance");
+
+  const txAtkNoG = transformBeyond20FvttRequest(
+    {
+      action: "roll",
+      type: "attack",
+      name: "Rapier",
+      rollAttack: true,
+      rollDamage: true,
+      "to-hit": "+7",
+      damages: ["1d8 + 4"],
+      "damage-types": ["Piercing"],
+      character: { name: "Sassette", type: "Character", settings: {} },
+    },
+    { mode: "normal", guidance: true }
+  );
+  assert.ok(!txAtkNoG.payload.attackRolls[0].formula.includes("1d4"), "FVTT Attack must ignore Guidance");
+
+  // Non-roll requests pass through untouched
+  assert.equal(transformBeyond20FvttRequest({ action: "roll", type: "avatar", character: { name: "Sassette" } }).handled, false);
+  assert.equal(transformBeyond20FvttRequest({ action: "roll", type: "chat-message", message: "Hi" }).handled, false);
+
+  // 11d. Simulated Foundry V14 (author + style) & V11 (user + type) postPayloadToFoundry + Combat Tracker verification
+  const makeMockFvttEnv = (version) => {
+    const createdMessages = [];
+    const updatedCombatants = [];
+    return {
+      createdMessages,
+      updatedCombatants,
+      env: {
+        game: {
+          version,
+          user: { id: "user_1" },
+          actors: { contents: [{ id: "actor_sassette", name: "Sassette" }] },
+          combat: {
+            scene: { id: "scene_1" },
+            combatants: { contents: [{ id: "comb_1", name: "Sassette" }] },
+            getCombatantByToken: () => null,
+            updateEmbeddedDocuments: async (_doc, updates) => {
+              updatedCombatants.push(...updates);
+            },
+            createEmbeddedDocuments: async (_doc, creates) => {
+              updatedCombatants.push(...creates);
+            },
+          },
+        },
+        canvas: { scene: { id: "scene_1" }, tokens: { controlled: [], placeables: [] } },
+        CONFIG: { sounds: { dice: "sounds/dice.wav" } },
+        CONST: {
+          CHAT_MESSAGE_STYLES: { OTHER: 0, OOC: 1, IC: 2, EMOTE: 3, WHISPER: 4 },
+          CHAT_MESSAGE_TYPES: { OTHER: 0, OOC: 1, IC: 2, EMOTE: 3, WHISPER: 4, ROLL: 5 },
+          DICE_ROLL_MODES: { PUBLIC: "publicroll" },
+        },
+        Hooks: { once: () => {} },
+        Roll: {
+          fromData: (data) => ({
+            ...data,
+            getTooltip: async () => `<div class="dice-tooltip"><section class="tooltip-part">${data.formula}</section></div>`,
+          }),
+        },
+        ChatMessage: {
+          getSpeaker: ({ actor } = {}) => ({ actor: actor?.id || null, alias: actor?.name || "" }),
+          getWhisperRecipients: () => [{ id: "gm_1" }],
+          create: async (chatData, opts) => {
+            createdMessages.push({ chatData, opts });
+            return { id: `msg_${createdMessages.length}` };
+          },
+        },
+      },
+    };
+  };
+
+  const mockV14 = makeMockFvttEnv("14.367");
+  const resV14 = await postPayloadToFoundry(initG.foundryPayload, mockV14.env);
+  assert.equal(resV14.ok, true);
+  assert.equal(mockV14.createdMessages.length, 1);
+  const msgV14 = mockV14.createdMessages[0];
+  assert.equal(msgV14.chatData.author, "user_1", "Foundry V14 must use `author`");
+  assert.equal(msgV14.chatData.user, undefined, "Foundry V14 must not set deprecated `user`");
+  assert.equal(msgV14.chatData.style, 1, "Foundry V14 public roll must use `style: OOC`");
+  assert.equal(msgV14.chatData.type, undefined, "Foundry V14 must not overwrite DocumentTypeField `type`");
+  assert.equal(msgV14.chatData.speaker.actor, "actor_sassette");
+  assert.equal(msgV14.chatData.speaker.alias, "Sassette");
+  assert.equal(msgV14.chatData.rolls.length, 1);
+  assert.equal(msgV14.chatData.sound, "sounds/dice.wav");
+  assert.ok(msgV14.chatData.content.includes('style="display: block;"'), "Foundry tooltip must be expanded");
+  assert.equal(mockV14.updatedCombatants.length, 1, "Initiative must update Foundry Combat Tracker");
+  assert.equal(mockV14.updatedCombatants[0].initiative, initG.attack.total);
+
+  // GM whisper on V14
+  const gmSave = rollD20Check({
+    title: "Wisdom Save (+4)",
+    bonus: 4,
+    characterName: "Sassette",
+    whisperMode: "gm",
+  });
+  await postPayloadToFoundry(gmSave.foundryPayload, mockV14.env);
+  const gmMsg = mockV14.createdMessages[1];
+  assert.equal(gmMsg.opts.rollMode, "gmroll");
+  assert.deepEqual(gmMsg.chatData.whisper, ["gm_1"]);
+  assert.equal(gmMsg.chatData.style, 4);
+
+  // Legacy Foundry V11 (uses `user` + `type: ROLL`)
+  const mockV11 = makeMockFvttEnv("11.315");
+  await postPayloadToFoundry(orbRes.foundryPayload, mockV11.env);
+  const msgV11 = mockV11.createdMessages[0];
+  assert.equal(msgV11.chatData.user, "user_1", "Foundry V11 must use `user`");
+  assert.equal(msgV11.chatData.type, 5, "Foundry V11 roll must use `type: ROLL`");
+  assert.equal(msgV11.chatData.rolls.length, 4, "Chromatic Orb crit2 must attach 2 attack + 2 damage rolls");
+
+  console.log("[PASS] Foundry VTT compatibility & exact Beyond20 parity verified (Roll.fromData, .beyond20-message HTML, live Beyond20 interception, V14 & V11 ChatMessage, & Combat Tracker).");
 }
 
 console.log("ALL TESTS PASSED");

@@ -1,17 +1,26 @@
 {
   "manifest_version": 3,
   "name": "REROLL for beyond20",
-  "version": "0.7.1",
-  "version_name": "0.7.1-beta",
-  "description": "Universal 2024/2025 D&D Beyond & Beyond20 dice roller for Roll20 — compatible with all classes, subclasses, and live Beyond20 roll interception.",
+  "version": "0.8.0",
+  "version_name": "0.8.0-beta",
+  "description": "Universal 2024/2025 D&D Beyond & Beyond20 dice roller for Roll20 and Foundry VTT — compatible with all classes, subclasses, and live Beyond20 roll interception.",
   "permissions": [
     "storage",
     "tabs",
-    "sidePanel"
+    "sidePanel",
+    "scripting"
   ],
   "host_permissions": [
     "*://app.roll20.net/*",
-    "*://*.dndbeyond.com/*"
+    "*://*.dndbeyond.com/*",
+    "*://*.forge-vtt.com/*",
+    "*://*.moltenhosting.com/*",
+    "*://*.sqyre.app/*",
+    "*://*.foundryserver.com/*",
+    "*://*/*game*"
+  ],
+  "optional_host_permissions": [
+    "*://*/*"
   ],
   "background": {
     "service_worker": "src/background.js",
@@ -46,6 +55,23 @@
     },
     {
       "matches": [
+        "*://*.forge-vtt.com/*",
+        "*://*.moltenhosting.com/*",
+        "*://*.sqyre.app/*",
+        "*://*.foundryserver.com/*",
+        "*://*/*game*"
+      ],
+      "exclude_matches": [
+        "*://*.dndbeyond.com/*",
+        "*://app.roll20.net/*"
+      ],
+      "js": [
+        "src/fvtt-content.js"
+      ],
+      "all_frames": true
+    },
+    {
+      "matches": [
         "*://*.dndbeyond.com/characters/*"
       ],
       "js": [
@@ -60,11 +86,14 @@
         "src/panel.css",
         "src/panel.js",
         "src/dice-engine.mjs",
-        "src/rules-2025.mjs"
+        "src/rules-2025.mjs",
+        "src/fvtt-page.js",
+        "icons/icon16.png",
+        "icons/icon48.png",
+        "icons/icon128.png"
       ],
       "matches": [
-        "*://*.dndbeyond.com/*",
-        "*://app.roll20.net/*"
+        "*://*/*"
       ]
     }
   ]

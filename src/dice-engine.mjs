@@ -924,6 +924,7 @@ export function rollSpell({
   spellId,
   stats,
   characterName = "Sassette",
+  avatarUrl = null,
   mode = "normal",
   bless = false,
   critThreshold,
@@ -1059,9 +1060,23 @@ export function rollSpell({
   const damageTotal = Math.max(0, damageDiceSum + dmgMod) + bonusDamageTotal;
   const critTotal = critDice.reduce((s, d) => s + d, 0) + bonusCritTotal;
   const macro = assembleDefaultTemplate(whisperMode, cleanName, cardTitle, rows);
+  const baseSpellName =
+    spellId === "fire_bolt"
+      ? "Fire Bolt"
+      : spellId === "poison_spray"
+        ? "Poison Spray"
+        : "Chromatic Orb";
+  const foundryPayload = macroToFoundryPayload(macro, {
+    characterName: cleanName,
+    avatarUrl,
+    title: baseSpellName,
+    critThreshold: critThreshold ?? safeStats.critThreshold ?? 20,
+    whisperMode,
+  });
 
   return {
     macro,
+    foundryPayload,
     spellId,
     spellTitle,
     cardTitle,
@@ -1093,6 +1108,7 @@ export function rollD20Check({
   title,
   bonus = 0,
   characterName = "Sassette",
+  avatarUrl = null,
   mode = "normal",
   bless = false,
   guidance = false,
@@ -1128,9 +1144,18 @@ export function rollD20Check({
     rows,
     trackerSuffix
   );
+  const foundryPayload = macroToFoundryPayload(macro, {
+    characterName: cleanName,
+    avatarUrl,
+    title: rowTitle,
+    critThreshold: 20,
+    whisperMode,
+    includeTracker: Boolean(includeTracker),
+  });
 
   return {
     macro,
+    foundryPayload,
     spellTitle: rowTitle,
     cardTitle: cleanName,
     damageType: "",
@@ -1158,6 +1183,7 @@ export function rollWeaponAttack({
   stats,
   abilities = null,
   characterName = "Sassette",
+  avatarUrl = null,
   mode = "normal",
   bless = false,
   critThreshold,
@@ -1213,8 +1239,18 @@ export function rollWeaponAttack({
     });
     rows.push([`${dmgType} Damage`, primaryDmg.expr]);
     const macro = assembleDefaultTemplate(whisperMode, cleanName, cardTitle, rows);
+    const foundryPayload = macroToFoundryPayload(macro, {
+      characterName: cleanName,
+      avatarUrl,
+      title: sanitizeTemplateText(w.name),
+      attributes: cleanedRange ? { Range: sanitizeTemplateText(cleanedRange) } : {},
+      description: w.properties || "",
+      mastery: w.mastery || "",
+      whisperMode,
+    });
     return {
       macro,
+      foundryPayload,
       spellTitle: w.name,
       cardTitle,
       damageType: dmgType,
@@ -1552,9 +1588,21 @@ export function rollWeaponAttack({
   rows.push(...totalsRows);
 
   const macro = assembleDefaultTemplate(whisperMode, cleanName, cleanName, rows);
+  const weaponRange = cleanRangeText(w.range || "");
+  const foundryPayload = macroToFoundryPayload(macro, {
+    characterName: cleanName,
+    avatarUrl,
+    title: sanitizeTemplateText(w.name),
+    attributes: weaponRange ? { Range: sanitizeTemplateText(weaponRange) } : {},
+    description: w.description || "",
+    mastery: w.mastery || "",
+    critThreshold: effectiveCritThresh,
+    whisperMode,
+  });
 
   return {
     macro,
+    foundryPayload,
     spellTitle: w.name,
     cardTitle: cleanName,
     damageType: dmgType,
@@ -1584,6 +1632,7 @@ export function rollSheetSpell({
   abilities = null,
   primaryWeapon = null,
   characterName = "Sassette",
+  avatarUrl = null,
   mode = "normal",
   bless = false,
   critThreshold,
@@ -1642,6 +1691,7 @@ export function rollSheetSpell({
       spellId: spell.builtinId,
       stats: builtinStats,
       characterName,
+      avatarUrl,
       mode,
       bless,
       critThreshold: effectiveCritThreshold,
@@ -1683,6 +1733,13 @@ export function rollSheetSpell({
   if (cleanedRange) rows.push(["Range", sanitizeTemplateText(cleanedRange)]);
   if (upcastLevels > 0) rows.push(["Cast at", `${formatOrdinal(castLevel)} Level`]);
 
+  const spellCardAttributes = {};
+  if (spell?.castingTime) spellCardAttributes["Casting Time"] = sanitizeTemplateText(spell.castingTime);
+  if (spell?.duration) spellCardAttributes["Duration"] = sanitizeTemplateText(spell.duration);
+  if (spell?.components) spellCardAttributes["Components"] = sanitizeTemplateText(spell.components);
+  if (cleanedRange) spellCardAttributes["Range"] = sanitizeTemplateText(cleanedRange);
+  const spellDescText = spell?.description ? sanitizeTemplateText(spell.description) : "";
+
   // 1. 2025 True Strike (spellcasting ability weapon attack + scaling Radiant cantrip dice)
   if (spell?.rollKind === "true_strike_2025") {
     const attack = rollAttack({
@@ -1721,8 +1778,19 @@ export function rollSheetSpell({
       rng,
     });
     const macro = assembleDefaultTemplate(whisperMode, cleanName, cleanName, rows);
+    const foundryPayload = macroToFoundryPayload(macro, {
+      characterName: cleanName,
+      avatarUrl,
+      title: spellName,
+      source: sourceText,
+      attributes: spellCardAttributes,
+      description: spellDescText,
+      critThreshold: effectiveCritThreshold,
+      whisperMode,
+    });
     return {
       macro,
+      foundryPayload,
       spellTitle: spellName,
       cardTitle: cleanName,
       damageType: "Radiant",
@@ -1838,8 +1906,19 @@ export function rollSheetSpell({
     });
 
     const macro = assembleDefaultTemplate(whisperMode, cleanName, cleanName, rows);
+    const foundryPayload = macroToFoundryPayload(macro, {
+      characterName: cleanName,
+      avatarUrl,
+      title: spellName,
+      source: sourceText,
+      attributes: spellCardAttributes,
+      description: spellDescText,
+      critThreshold: effectiveCritThreshold,
+      whisperMode,
+    });
     return {
       macro,
+      foundryPayload,
       spellTitle: `${spellName} (${w.name})`,
       cardTitle: cleanName,
       damageType: `${weaponType}/${bladeType}`,
@@ -1918,8 +1997,19 @@ export function rollSheetSpell({
     });
 
     const macro = assembleDefaultTemplate(whisperMode, cleanName, cleanName, rows);
+    const foundryPayload = macroToFoundryPayload(macro, {
+      characterName: cleanName,
+      avatarUrl,
+      title: spellName,
+      source: sourceText,
+      attributes: spellCardAttributes,
+      description: spellDescText,
+      critThreshold: effectiveCritThreshold,
+      whisperMode,
+    });
     return {
       macro,
+      foundryPayload,
       spellTitle:
         upcastLevels > 0 ? `${spellName} (Slot ${castLevel})` : spellName,
       cardTitle: cleanName,
@@ -1964,8 +2054,19 @@ export function rollSheetSpell({
       utilityRows.push(["Description", desc]);
     }
     const macro = assembleDefaultTemplate(whisperMode, cleanName, cardTitle, utilityRows);
+    const foundryPayload = macroToFoundryPayload(macro, {
+      characterName: cleanName,
+      avatarUrl,
+      title: spellName,
+      source: sourceText,
+      attributes: spellCardAttributes,
+      description: spellDescText,
+      open: true,
+      whisperMode,
+    });
     return {
       macro,
+      foundryPayload,
       spellTitle:
         upcastLevels > 0 ? `${spellName} (Slot ${castLevel})` : spellName,
       cardTitle,
@@ -1985,8 +2086,18 @@ export function rollSheetSpell({
   }
 
   const macro = assembleDefaultTemplate(whisperMode, cleanName, cardTitle, rows);
+  const foundryPayload = macroToFoundryPayload(macro, {
+    characterName: cleanName,
+    avatarUrl,
+    title: spellName,
+    source: sourceText,
+    attributes: spellCardAttributes,
+    description: spellDescText,
+    whisperMode,
+  });
   return {
     macro,
+    foundryPayload,
     spellTitle:
       upcastLevels > 0 ? `${spellName} (Slot ${castLevel})` : spellName,
     cardTitle,
@@ -2011,6 +2122,7 @@ export function rollSheetSpell({
 export function rollSheetFeature({
   feature,
   characterName = "Sassette",
+  avatarUrl = null,
   extraDamageBonus = 0,
   whisperMode = "public",
   rng = Math.random,
@@ -2039,8 +2151,18 @@ export function rollSheetFeature({
   }
 
   const macro = assembleDefaultTemplate(whisperMode, cleanName, cardTitle, rows);
+  const foundryPayload = macroToFoundryPayload(macro, {
+    characterName: cleanName,
+    avatarUrl,
+    title: featName,
+    source: feature?.source ? sanitizeTemplateText(feature.source) : null,
+    description: feature?.description ? sanitizeTemplateText(feature.description) : "",
+    open: !rolled,
+    whisperMode,
+  });
   return {
     macro,
+    foundryPayload,
     spellTitle: featName,
     cardTitle,
     damageType: rolled ? "Roll" : "",
@@ -2757,5 +2879,1178 @@ function replaceEmbeddedInlineRolls(text, { outlierMode = "none", rng = Math.ran
     isCrit,
     cardKind,
     winningTotal,
+  };
+}
+
+
+// ============================================================================
+// Foundry VTT Beyond20 Roll Data, HTML Card Renderer & Live Interceptor
+// ============================================================================
+
+export const DAMAGE_FLAGS = {
+  MESSAGE: 0,
+  REGULAR: 1,
+  VERSATILE: 2,
+  ADDITIONAL: 4,
+  HEALING: 8,
+  CRITICAL: 0x10,
+  CONDITIONAL: 0x20,
+};
+
+function escapeHtml(text) {
+  return String(text ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function escapeAttr(text) {
+  return escapeHtml(text);
+}
+
+function injectBeyond20InlineRolls(description, customIconUrl = "") {
+  const escaped = escapeHtml(description || "").replace(/\r?\n/g, "</br>");
+  const diceRe = /(^|[^\w])(\d+d(?:[2-9]|\d{2,})(?:\s*[+-]\s*(?:\d+d\d+|\d+))*)(?=$|[^\w])/gi;
+  return escaped.replace(diceRe, (_full, lead, expr) => {
+    const cleanExpr = String(expr).replace(/\s+/g, " ").trim();
+    const imgTag = customIconUrl
+      ? `<img class="ct-beyond20-custom-icon" src="${escapeAttr(customIconUrl)}" style="margin-right: 3px; margin-left: 3px; border: 0px;" />`
+      : "";
+    return (
+      `${lead}<span class="ct-beyond20-custom-roll">` +
+      `<strong>${cleanExpr}</strong>${imgTag}` +
+      `<span class="beyond20-roll-formula" style="display: none;">${cleanExpr}</span>` +
+      `</span>`
+    );
+  });
+}
+
+/**
+ * Builds a Foundry VTT V10–V14 `Roll.fromData(...)`-compatible roll object from
+ * a Beyond20/REROLL formula, breakdown, and total, along with Beyond20 crit/fail
+ * highlighting metadata (`_rerollMeta`).
+ */
+export function buildFoundryRollData(
+  formula,
+  breakdown,
+  total,
+  { discarded = false, criticalFaces = null, criticalLimit = null } = {}
+) {
+  const rawFormula = String(formula ?? "").replace(/[−–]/g, "-").trim();
+  const groupMatches = Array.from(String(breakdown ?? "").matchAll(/\(([^)]+)\)/g));
+  const parsedGroups = groupMatches.map((m) =>
+    Array.from(m[1].matchAll(/\d+/g))
+      .map((n) => parseInt(n[0], 10))
+      .filter((n) => Number.isFinite(n))
+  );
+
+  const tokenRe = /([+-]?)\s*(?:(\d*)d(\d+)|(\d+))/gi;
+  const terms = [];
+  const diceGroups = [];
+  let groupCursor = 0;
+  let isCritHit = false;
+  let isCritFail = false;
+  let computedTotal = 0;
+
+  let match;
+  while ((match = tokenRe.exec(rawFormula)) !== null) {
+    if (!match[0]) break;
+    const sign = match[1] === "-" ? -1 : 1;
+    const op = sign < 0 ? "-" : "+";
+    if (terms.length > 0 || sign < 0) {
+      terms.push({
+        class: "OperatorTerm",
+        evaluated: true,
+        _evaluated: true,
+        expression: op,
+        operator: op,
+        options: {},
+      });
+    }
+
+    if (match[3]) {
+      const count = clampInt(match[2] ? parseInt(match[2], 10) : 1, 1, 100, 1);
+      const sides = clampInt(parseInt(match[3], 10), 2, 1000, 6);
+      let facesArr = parsedGroups[groupCursor++] || [];
+      if (facesArr.length < count) {
+        const fallbackFace = Math.max(1, Math.min(sides, Math.abs(Math.trunc(Number(total) || 1))));
+        facesArr = [
+          ...facesArr,
+          ...Array.from({ length: count - facesArr.length }, () => fallbackFace),
+        ];
+      } else if (facesArr.length > count) {
+        facesArr = facesArr.slice(0, count);
+      }
+
+      const groupTotal = facesArr.reduce((s, r) => s + r, 0);
+      computedTotal += sign * groupTotal;
+
+      terms.push({
+        class: "Die",
+        evaluated: true,
+        _evaluated: true,
+        expression: `${count}d${sides}`,
+        options: {},
+        number: count,
+        faces: sides,
+        modifiers: [],
+        results: facesArr.map((r) => ({ active: true, result: r })),
+      });
+
+      diceGroups.push({
+        formula: `${count}d${sides}`,
+        faces: sides,
+        total: groupTotal,
+        rolls: facesArr,
+      });
+
+      if (criticalFaces === null || criticalFaces === sides) {
+        const lim = criticalLimit !== null ? criticalLimit : sides;
+        for (const r of facesArr) {
+          if (r >= lim) isCritHit = true;
+          if (r <= 1) isCritFail = true;
+        }
+      }
+    } else if (match[4]) {
+      const numVal = parseInt(match[4], 10);
+      computedTotal += sign * numVal;
+      terms.push({
+        class: "NumericTerm",
+        evaluated: true,
+        _evaluated: true,
+        expression: numVal,
+        number: numVal,
+        options: {},
+      });
+    }
+  }
+
+  if (terms.length === 0) {
+    const safeNum = Math.trunc(Number(total) || 0);
+    if (safeNum < 0) {
+      terms.push({
+        class: "OperatorTerm",
+        evaluated: true,
+        _evaluated: true,
+        expression: "-",
+        operator: "-",
+        options: {},
+      });
+    }
+    terms.push({
+      class: "NumericTerm",
+      evaluated: true,
+      _evaluated: true,
+      expression: Math.abs(safeNum),
+      number: Math.abs(safeNum),
+      options: {},
+    });
+    computedTotal = safeNum;
+  }
+
+  // Assemble clean formula string without "+ -"
+  let cleanFormula = "";
+  for (let i = 0; i < terms.length; i++) {
+    const t = terms[i];
+    if (t.class === "OperatorTerm") {
+      cleanFormula += i === 0 ? `${t.operator}` : ` ${t.operator} `;
+    } else {
+      cleanFormula += String(t.expression);
+    }
+  }
+
+  const finalTotal = Number.isFinite(Number(total)) ? Number(total) : computedTotal;
+
+  return {
+    class: "Roll",
+    options: {},
+    dice: [],
+    formula: cleanFormula,
+    terms,
+    total: finalTotal,
+    evaluated: true,
+    _evaluated: true,
+    _rerollMeta: {
+      discarded: Boolean(discarded),
+      isCritHit,
+      isCritFail,
+      diceGroups,
+    },
+  };
+}
+
+/**
+ * Pure fallback HTML renderer matching Foundry VTT's `Roll.TOOLTIP_TEMPLATE`
+ * (expanded with `style="display: block;"` just like Beyond20's `FVTTRoll.getTooltip()`).
+ */
+export function renderFoundryTooltipHtml(rollData) {
+  const groups = rollData?._rerollMeta?.diceGroups || [];
+  if (groups.length === 0) {
+    return `<div class="dice-tooltip" style="display: block;"></div>`;
+  }
+  const parts = groups
+    .map((g) => {
+      const dieItems = g.rolls
+        .map((r) => {
+          const stateCls = r >= g.faces ? " max" : r <= 1 ? " min" : "";
+          return `<li class="roll die d${g.faces}${stateCls}">${r}</li>`;
+        })
+        .join("");
+      return (
+        `<section class="tooltip-part">` +
+        `<div class="dice">` +
+        `<header class="part-header flexrow">` +
+        `<span class="part-formula">${escapeHtml(g.formula)}</span>` +
+        `<span class="part-total">${g.total}</span>` +
+        `</header>` +
+        `<ol class="dice-rolls">${dieItems}</ol>` +
+        `</div>` +
+        `</section>`
+      );
+    })
+    .join("");
+  return `<div class="dice-tooltip" style="display: block;">${parts}</div>`;
+}
+
+/**
+ * Renders Beyond20's exact `rollToDetails` span for Foundry VTT chat cards.
+ */
+export function renderBeyond20FoundryRollSpan(
+  rollData,
+  { tooltipHtml = null, isTotal = false } = {}
+) {
+  const meta = rollData?._rerollMeta || {};
+  const detailState =
+    meta.isCritHit && meta.isCritFail
+      ? "crit-fail"
+      : meta.isCritHit
+        ? "crit"
+        : meta.isCritFail
+          ? "fail"
+          : "normal";
+  let cls = `beyond20-roll-value beyond20-roll-detail-${detailState}`;
+  if (meta.discarded) cls += " beyond20-roll-detail-discarded";
+  if (isTotal) cls += " beyond20-roll-total dice-total";
+  const totalVal = Number.isInteger(rollData.total)
+    ? rollData.total
+    : Number(rollData.total || 0).toFixed(2);
+  const tHtml = tooltipHtml !== null ? tooltipHtml : renderFoundryTooltipHtml(rollData);
+  return (
+    `<span class='beyond20-tooltip'>` +
+    `<span class='${cls}'>${totalVal}</span>` +
+    `<span class='dice-roll beyond20-tooltip-content'>` +
+    `<div class='dice-formula beyond20-roll-formula'>${escapeHtml(rollData.formula)}</div>` +
+    `${tHtml}` +
+    `</span>` +
+    `</span>`
+  );
+}
+
+function buildFoundryTotalRolls(
+  damageRolls = [],
+  { hasAttack = true, forceTotals = false } = {}
+) {
+  const nonCrit = damageRolls.filter(
+    (d) =>
+      d.rollData &&
+      (d.flags & DAMAGE_FLAGS.CRITICAL) === 0 &&
+      (d.flags & DAMAGE_FLAGS.HEALING) === 0
+  );
+  const crit = damageRolls.filter(
+    (d) =>
+      d.rollData &&
+      (d.flags & DAMAGE_FLAGS.CRITICAL) !== 0 &&
+      (d.flags & DAMAGE_FLAGS.HEALING) === 0
+  );
+  const has2H = nonCrit.some((d) => (d.flags & DAMAGE_FLAGS.VERSATILE) !== 0);
+
+  const regularNonCrit = nonCrit.filter((d) => (d.flags & DAMAGE_FLAGS.REGULAR) !== 0);
+  const versatileNonCrit = nonCrit.filter((d) => (d.flags & DAMAGE_FLAGS.VERSATILE) !== 0);
+  const additionalNonCrit = nonCrit.filter((d) => (d.flags & DAMAGE_FLAGS.ADDITIONAL) !== 0);
+  const conditionalNonCrit = nonCrit.filter((d) => (d.flags & DAMAGE_FLAGS.CONDITIONAL) !== 0);
+
+  if (!forceTotals) {
+    if (
+      has2H &&
+      additionalNonCrit.length === 0 &&
+      conditionalNonCrit.length === 0 &&
+      crit.length === 0
+    ) {
+      return [];
+    }
+    if (nonCrit.length <= 1 && crit.length <= 1) {
+      return [];
+    }
+  }
+
+  const makeTotal = (key, vals) => {
+    const nums = vals.map((n) => Math.max(0, Math.trunc(Number(n) || 0)));
+    const sum = nums.reduce((s, n) => s + n, 0);
+    const expr = nums.join(" + ");
+    let classes = "beyond20-total-damage";
+    if (key.includes("Critical")) classes += " beyond20-critical-damage";
+    if (key.includes("Combined")) classes += " beyond20-combined-damage";
+    if (key === "Conditional") classes += " beyond20-conditional-total";
+    let label = key;
+    if (key === "Combined 1 Handed") label = "Total 1 Handed Combined";
+    else if (key === "Combined 2 Handed") label = "Total 2 Handed Combined";
+    return {
+      key,
+      label,
+      classes,
+      rollData: buildFoundryRollData(expr, expr, sum),
+    };
+  };
+
+  const out = [];
+  const condVals = conditionalNonCrit.map((d) => d.rollData.total);
+
+  if (has2H) {
+    const h1 = [...regularNonCrit, ...additionalNonCrit].map((d) => d.rollData.total);
+    const h2 = [...versatileNonCrit, ...additionalNonCrit].map((d) => d.rollData.total);
+    if (condVals.length > 0 && crit.length === 0) {
+      out.push(makeTotal("Conditional", condVals));
+    }
+    if (h1.length > 0) out.push(makeTotal("1-Handed Damage", h1));
+    if (h2.length > 0) out.push(makeTotal("2-Handed Damage", h2));
+
+    if (crit.length > 0) {
+      const h1Crit = crit
+        .filter((d) => (d.flags & (DAMAGE_FLAGS.REGULAR | DAMAGE_FLAGS.ADDITIONAL)) !== 0)
+        .map((d) => d.rollData.total);
+      const h2Crit = crit
+        .filter((d) => (d.flags & (DAMAGE_FLAGS.VERSATILE | DAMAGE_FLAGS.ADDITIONAL)) !== 0)
+        .map((d) => d.rollData.total);
+      if (h1Crit.length > 0) out.push(makeTotal("Critical 1-Handed Damage", h1Crit));
+      if (h2Crit.length > 0) out.push(makeTotal("Critical 2-Handed Damage", h2Crit));
+      if (condVals.length > 0) out.push(makeTotal("Conditional", condVals));
+      if (hasAttack && h1.length > 0 && h1Crit.length > 0) {
+        out.push(makeTotal("Combined 1 Handed", [...h1, ...h1Crit, ...condVals]));
+      }
+      if (hasAttack && h2.length > 0 && h2Crit.length > 0) {
+        out.push(makeTotal("Combined 2 Handed", [...h2, ...h2Crit, ...condVals]));
+      }
+    }
+  } else {
+    const reg = [...regularNonCrit, ...additionalNonCrit].map((d) => d.rollData.total);
+    if (condVals.length > 0 && crit.length === 0) {
+      out.push(makeTotal("Conditional", condVals));
+    }
+    if (reg.length > 0) out.push(makeTotal("Damage", reg));
+
+    if (crit.length > 0) {
+      const regCrit = crit
+        .filter((d) => (d.flags & (DAMAGE_FLAGS.REGULAR | DAMAGE_FLAGS.ADDITIONAL)) !== 0)
+        .map((d) => d.rollData.total);
+      if (regCrit.length > 0) out.push(makeTotal("Critical Damage", regCrit));
+      if (condVals.length > 0) out.push(makeTotal("Conditional", condVals));
+      if (hasAttack && reg.length > 0 && regCrit.length > 0) {
+        out.push(makeTotal("Combined", [...reg, ...regCrit]));
+      }
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Renders Beyond20's exact `.beyond20-message` HTML card for Foundry VTT chat.
+ */
+export function renderBeyond20FoundryCardHtml(
+  payload,
+  { tooltipMap = null, customIconUrl = "" } = {}
+) {
+  const p = payload || {};
+  const title = String(p.title || p.characterName || "Roll");
+  let html = '<div class="beyond20-message"><div class="beyond20-header">';
+
+  if (p.avatarUrl) {
+    html += `<img class="beyond20-character-avatar" src="${escapeAttr(p.avatarUrl)}" title="${escapeAttr(title)}" width="37" height="37">`;
+  }
+
+  const attrEntries = Object.entries(p.attributes || {}).filter(
+    ([, v]) => v !== null && v !== undefined && String(v).trim() !== ""
+  );
+  const hasDesc = Boolean(p.description && String(p.description).trim());
+
+  if (hasDesc) {
+    html += `<details${p.open ? " open" : ""}><summary><a>${escapeHtml(title)}</a></summary>`;
+    if (p.source || attrEntries.length > 0) {
+      html += "<table>";
+      if (p.source) {
+        html += `<tr><td colspan="2"><i>${escapeHtml(p.source)}</i></td></tr>`;
+      }
+      for (const [k, v] of attrEntries) {
+        html += `<tr><td><b>${escapeHtml(k)}</b></td><td>${escapeHtml(v)}</td></tr>`;
+      }
+      html += "</table>";
+    }
+    html += `<div class='beyond20-description'>${injectBeyond20InlineRolls(p.description, customIconUrl)}</div></details>`;
+  } else {
+    html += `<span class='beyond20-title'>${escapeHtml(title)}</span>`;
+  }
+  html += "</div>";
+
+  for (const [infoKey, infoVal] of p.rollInfo || []) {
+    if (infoVal === null || infoVal === undefined || String(infoVal).trim() === "") continue;
+    html += `<div class='beyond20-roll-result'><b>${escapeHtml(infoKey)}: </b><span>${escapeHtml(infoVal)}</span></div>`;
+  }
+
+  const attackRolls = Array.isArray(p.attackRolls) ? p.attackRolls : [];
+  const damageRolls = Array.isArray(p.damageRolls) ? p.damageRolls : [];
+  const totalRolls = Array.isArray(p.totalRolls) ? p.totalRolls : [];
+
+  if (attackRolls.length > 0) {
+    const isTotal = attackRolls.length === 1 && damageRolls.length === 0;
+    const cells = attackRolls
+      .map((r) => {
+        const tHtml = tooltipMap && tooltipMap.has(r) ? tooltipMap.get(r) : null;
+        return `<div class="beyond20-roll-cell">${renderBeyond20FoundryRollSpan(r, {
+          tooltipHtml: tHtml,
+          isTotal,
+        })}</div>`;
+      })
+      .join("");
+    html += `<div class='beyond20-roll-result beyond20-roll-cells'>${cells}</div>`;
+  }
+
+  const hasTotals = totalRolls.length > 0;
+  for (const dmg of damageRolls) {
+    const flags = Number(dmg.flags) || 0;
+    const isTotal = !hasTotals && (flags & DAMAGE_FLAGS.CRITICAL) === 0;
+    let dmgClasses = "beyond20-roll-result beyond20-roll-damage";
+    if (flags & DAMAGE_FLAGS.CRITICAL) dmgClasses += " beyond20-critical-damage";
+    if (flags & DAMAGE_FLAGS.HEALING) dmgClasses += " beyond20-healing";
+    if (flags & DAMAGE_FLAGS.CONDITIONAL) dmgClasses += " beyond20-conditional-damage";
+
+    const rawLabel = String(dmg.label || "Damage").trim();
+    const capLabel = rawLabel ? rawLabel[0].toUpperCase() + rawLabel.slice(1) : "Damage";
+    let rollHtml = "";
+    if (dmg.rollData) {
+      const tHtml = tooltipMap && tooltipMap.has(dmg.rollData) ? tooltipMap.get(dmg.rollData) : null;
+      rollHtml = renderBeyond20FoundryRollSpan(dmg.rollData, {
+        tooltipHtml: tHtml,
+        isTotal,
+      });
+    } else {
+      rollHtml = `<span>${escapeHtml(dmg.textValue || "")}</span>`;
+    }
+    html += `<div class='${dmgClasses}'><b>${escapeHtml(capLabel)}: </b>${rollHtml}</div>`;
+  }
+
+  if (hasTotals) {
+    html += "<div class='beyond20-roll-result'><b><hr/></b></div>";
+    for (let i = 0; i < totalRolls.length; i++) {
+      const tot = totalRolls[i];
+      const tHtml =
+        tooltipMap && tooltipMap.has(tot.rollData) ? tooltipMap.get(tot.rollData) : null;
+      const rollHtml = renderBeyond20FoundryRollSpan(tot.rollData, {
+        tooltipHtml: tHtml,
+        isTotal: i === 0,
+      });
+      html += `<div class='${tot.classes || "beyond20-total-damage"}'><b>${escapeHtml(tot.label)}: </b>${rollHtml}</div>`;
+    }
+  }
+
+  html += "</div>";
+  return html;
+}
+
+/**
+ * Converts any REROLL or Beyond20 `&{template:default}` macro plus optional metadata
+ * into a structured Foundry VTT payload matching Beyond20's Foundry renderer.
+ */
+export function macroToFoundryPayload(rawMacro, meta = {}) {
+  const parsed = parseDefaultTemplateMacro(rawMacro);
+  if (!parsed) {
+    return {
+      characterName: sanitizeTemplateText(meta.characterName || "Sassette") || "Sassette",
+      avatarUrl: meta.avatarUrl || null,
+      whisperMode: meta.whisperMode || "public",
+      title: sanitizeTemplateText(meta.title || "Roll"),
+      source: meta.source || null,
+      attributes: meta.attributes || {},
+      description: meta.description || String(rawMacro || ""),
+      open: Boolean(meta.open),
+      rollInfo: [],
+      attackRolls: [],
+      damageRolls: [],
+      totalRolls: [],
+      playSound: false,
+      isInitiative: false,
+      includeTracker: false,
+      initiativeTotal: null,
+    };
+  }
+
+  let whisperMode = meta.whisperMode || "public";
+  if (!meta.whisperMode) {
+    if (/^\/w\s+gm\b/i.test(parsed.prefix.trim())) whisperMode = "gm";
+    else if (/^\/w\s+/i.test(parsed.prefix.trim())) whisperMode = "self";
+  }
+
+  const nameField = parsed.fields.find((f) => f.key.toLowerCase() === "name");
+  const nameVal = nameField?.value || "";
+  const characterName =
+    sanitizeTemplateText(meta.characterName || "") ||
+    (nameVal.match(/\(([^)]+)\)\s*$/)?.[1] || nameVal || "Sassette");
+
+  const d20Idx = parsed.fields.findIndex((f) =>
+    /\[\[\s*-?\d+(?:\s*\+\s*1d0cs>[01]cf>[01])?\s*\[1?d20\b/i.test(f.value)
+  );
+  const d20Field = d20Idx !== -1 ? parsed.fields[d20Idx] : null;
+  const critLimit = clampInt(meta.critThreshold ?? 20, 18, 20, 20);
+
+  const attackRolls = [];
+  let winningTotal = null;
+  if (d20Field) {
+    const boxes = splitTopLevelPipes(d20Field.value)
+      .map(parseInlineRollBox)
+      .filter(Boolean);
+    const anyStandout = boxes.some((b) => b.standout);
+    for (const box of boxes) {
+      const mTotal = box.raw.match(/\[\[\s*(-?\d+)/);
+      const total = mTotal ? parseInt(mTotal[1], 10) : 0;
+      const discarded = boxes.length > 1 && anyStandout ? !box.standout : false;
+      const rData = buildFoundryRollData(box.formula, box.breakdown, total, {
+        discarded,
+        criticalFaces: 20,
+        criticalLimit: critLimit,
+      });
+      attackRolls.push(rData);
+    }
+    const active = attackRolls.filter((r) => !r._rerollMeta.discarded);
+    if (active.length > 0) {
+      winningTotal = active[0].total;
+    } else if (attackRolls.length > 0) {
+      winningTotal = attackRolls[0].total;
+    }
+  }
+
+  let title = meta.title ? sanitizeTemplateText(meta.title) : "";
+  if (!title) {
+    if (d20Field) {
+      title = d20Field.key;
+    } else if (nameVal) {
+      const escapedChar = characterName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      title = nameVal.replace(new RegExp(`\\s*\\(${escapedChar}\\)\\s*$`, "i"), "").trim() || nameVal;
+    } else {
+      title = characterName;
+    }
+  }
+
+  let source = meta.source || null;
+  let description = meta.description || "";
+  const rollInfo = [];
+  const damageRolls = [];
+  let sawFirstDamage = false;
+  let hadTotals = false;
+  const seenOtherDamages = {};
+
+  for (let i = 0; i < parsed.fields.length; i++) {
+    const f = parsed.fields[i];
+    const lk = f.key.toLowerCase();
+    if (lk === "name" || i === d20Idx) continue;
+    if (lk === "totals" || /^total\s+/i.test(f.key)) {
+      hadTotals = true;
+      continue;
+    }
+    if (lk === "source") {
+      if (!source) source = f.value;
+      continue;
+    }
+    if (lk === "description") {
+      if (!description) description = f.value;
+      continue;
+    }
+    if (["range", "cast at", "save", "effects", "mastery", "components", "materials"].includes(lk)) {
+      rollInfo.push([f.key, f.value]);
+      continue;
+    }
+
+    const box = parseInlineRollBox(f.value);
+    if (box) {
+      const mTotal = box.raw.match(/\[\[\s*(-?\d+)/);
+      const total = mTotal ? parseInt(mTotal[1], 10) : 0;
+      const isCritRow = /\bCritical\b/i.test(f.key);
+      const isHealingRow = /\b(?:Healing|Temp HP)\b/i.test(f.key);
+
+      let flags = DAMAGE_FLAGS.ADDITIONAL;
+      if (isHealingRow) {
+        flags = DAMAGE_FLAGS.HEALING;
+      } else if (/\(2-Hand\)/i.test(f.key)) {
+        flags = DAMAGE_FLAGS.VERSATILE;
+      } else if (/\(1-Hand\)/i.test(f.key) || (!isCritRow && !sawFirstDamage)) {
+        flags = DAMAGE_FLAGS.REGULAR;
+        if (!isCritRow) sawFirstDamage = true;
+      } else if (isCritRow && !damageRolls.some((d) => (d.flags & DAMAGE_FLAGS.CRITICAL) !== 0)) {
+        flags = DAMAGE_FLAGS.REGULAR;
+      } else {
+        const isParen =
+          f.key.includes("(") &&
+          f.key.includes(")") &&
+          !/\(\d+\)$/.test(f.key) &&
+          !/\((?:1-Hand|2-Hand|Full HP|Missing HP)\)/i.test(f.key);
+        if (isParen && !isCritRow) {
+          const baseType = f.key.split("(")[0].trim().toLowerCase();
+          if (seenOtherDamages[baseType]) {
+            flags = DAMAGE_FLAGS.CONDITIONAL;
+          }
+          seenOtherDamages[baseType] = true;
+        }
+      }
+      if (isCritRow) flags |= DAMAGE_FLAGS.CRITICAL;
+
+      damageRolls.push({
+        label: f.key,
+        rollData: buildFoundryRollData(box.formula, box.breakdown, total),
+        flags,
+      });
+    } else if (f.value) {
+      rollInfo.push([f.key, f.value]);
+    }
+  }
+
+  if (meta.mastery && !rollInfo.some(([k]) => k.toLowerCase() === "mastery")) {
+    rollInfo.push(["Mastery", sanitizeTemplateText(meta.mastery)]);
+  }
+
+  const totalRolls = buildFoundryTotalRolls(damageRolls, {
+    hasAttack: attackRolls.length > 0,
+    forceTotals: hadTotals,
+  });
+
+  const hasTrackerSuffix = /&\{tracker\}/i.test(parsed.suffix || "");
+  const isInitiative = /^Initiative\b/i.test(title) || hasTrackerSuffix;
+  const includeTracker = Boolean(hasTrackerSuffix || (isInitiative && meta.includeTracker));
+
+  return {
+    characterName,
+    avatarUrl: meta.avatarUrl || null,
+    whisperMode,
+    title,
+    source,
+    attributes: meta.attributes || {},
+    description,
+    open: Boolean(meta.open),
+    rollInfo,
+    attackRolls,
+    damageRolls,
+    totalRolls,
+    playSound: attackRolls.length > 0 || damageRolls.length > 0,
+    isInitiative,
+    includeTracker,
+    initiativeTotal: isInitiative ? winningTotal : null,
+  };
+}
+
+function mapBeyond20AdvantageToMode(b20Adv) {
+  const n = Number(b20Adv);
+  if (n === 1) return "roll_twice";
+  if (n === 3) return "advantage";
+  if (n === 4 || n === 7) return "disadvantage";
+  if (n === 5 || n === 6) return "elven";
+  return "normal";
+}
+
+function rollCustomD20Entries({
+  mode = "normal",
+  bonus = 0,
+  extraDiceSpecs = [],
+  critThreshold = 20,
+  d20Roller = rollD20,
+  rng = Math.random,
+} = {}) {
+  const thresh = clampInt(critThreshold, 18, 20, 20);
+  const rolledExtras = extraDiceSpecs.map((ex) => ({
+    ...ex,
+    dice: Array.from({ length: ex.count }, () => rollDamageDie(ex.sides, rng)),
+  }));
+
+  let rawEntries = [];
+  switch (mode) {
+    case "roll_twice":
+      rawEntries = [
+        { die: d20Roller(rng), discarded: false },
+        { die: d20Roller(rng), discarded: false },
+      ];
+      break;
+    case "advantage": {
+      const pair = [d20Roller(rng), d20Roller(rng)].sort((a, b) => b - a);
+      rawEntries = [
+        { die: pair[0], discarded: false },
+        { die: pair[1], discarded: true },
+      ];
+      break;
+    }
+    case "elven":
+    case "elven2": {
+      const dice = [d20Roller(rng), d20Roller(rng), d20Roller(rng)].sort((a, b) => b - a);
+      rawEntries = dice.map((d, idx) => ({ die: d, discarded: idx !== 0 }));
+      break;
+    }
+    case "disadvantage": {
+      const pair = [d20Roller(rng), d20Roller(rng)].sort((a, b) => a - b);
+      rawEntries = [
+        { die: pair[0], discarded: false },
+        { die: pair[1], discarded: true },
+      ];
+      break;
+    }
+    case "crit1":
+      rawEntries = [{ die: 20, discarded: false }];
+      break;
+    case "crit2": {
+      const other = Math.min(thresh - 1, d20Roller(rng));
+      rawEntries = [
+        { die: 20, discarded: false },
+        { die: other, discarded: true },
+      ];
+      break;
+    }
+    case "crit_twice": {
+      const other = Math.min(thresh - 1, d20Roller(rng));
+      rawEntries = [
+        { die: 20, discarded: false },
+        { die: other, discarded: false },
+      ];
+      break;
+    }
+    default:
+      rawEntries = [{ die: d20Roller(rng), discarded: false }];
+  }
+
+  const rollDatas = rawEntries.map((entry) => {
+    let formula = "1d20";
+    let breakdown = `(${entry.die})`;
+    let total = entry.die + bonus;
+    if (bonus > 0) {
+      formula += ` + ${bonus}`;
+      breakdown += ` + ${bonus}`;
+    } else if (bonus < 0) {
+      formula += ` - ${-bonus}`;
+      breakdown += ` - ${-bonus}`;
+    }
+    for (const ex of rolledExtras) {
+      const op = ex.sign < 0 ? " - " : " + ";
+      formula += `${op}${ex.count}d${ex.sides}`;
+      breakdown += `${op}(${ex.dice.join(" + ")})`;
+      total += ex.sign * ex.dice.reduce((s, d) => s + d, 0);
+    }
+    return buildFoundryRollData(formula, breakdown, total, {
+      discarded: entry.discarded,
+      criticalFaces: 20,
+      criticalLimit: thresh,
+    });
+  });
+
+  const active = rollDatas.filter((r) => !r._rerollMeta.discarded);
+  const winningRoll =
+    mode === "disadvantage"
+      ? active.reduce((min, r) => (r.total < min.total ? r : min), active[0])
+      : active.reduce((max, r) => (r.total > max.total ? r : max), active[0]);
+  const isCrit = active.some((r) => r._rerollMeta.isCritHit);
+
+  return { rollDatas, winningTotal: winningRoll?.total ?? null, isCrit };
+}
+
+/**
+ * Intercepts & transforms a live Beyond20 Foundry VTT roll request (`Beyond20_Roll`
+ * or `Beyond20_RenderedRoll.request`) using REROLL's exact dice rules and returns
+ * `{ handled: true, payload }` (or `{ handled: false }` for non-roll requests).
+ */
+export function transformBeyond20FvttRequest(
+  b20Req,
+  {
+    mode = "normal",
+    critThreshold = 20,
+    sortOrbDice = false,
+    guidance = false,
+    includeTracker = true,
+    rng = Math.random,
+  } = {}
+) {
+  if (!b20Req || typeof b20Req !== "object") return { handled: false };
+  const reqType = String(b20Req.type || "").toLowerCase();
+  if (
+    !reqType ||
+    reqType === "avatar" ||
+    reqType === "chat-message" ||
+    reqType === "roll-table"
+  ) {
+    return { handled: false };
+  }
+  if (
+    (reqType === "trait" || reqType === "item" || reqType === "spell-card") &&
+    !b20Req.damages?.length &&
+    b20Req["to-hit"] === undefined
+  ) {
+    return { handled: false };
+  }
+
+  const charObj = b20Req.character || {};
+  const characterName = sanitizeTemplateText(charObj.name || "Character") || "Character";
+  const avatarUrl = charObj.avatar || null;
+  const whisperMode = Number(b20Req.whisper) === 1 ? "gm" : "public";
+  const effectiveMode =
+    mode && mode !== "normal" ? mode : mapBeyond20AdvantageToMode(b20Req.advantage);
+
+  const customDiceRaw =
+    charObj.type === "Character" ||
+    (charObj.type === "Creature" && charObj.creatureType === "Wild Shape")
+      ? String(charObj.settings?.["custom-roll-dice"] || "").trim()
+      : "";
+  const parseExtraStr = (str) => {
+    const cleaned = String(str || "").replace(/[−–]/g, "-").trim();
+    if (!cleaned) return { flat: 0, dice: [] };
+    const signed = /^[+-]/.test(cleaned) ? cleaned : `+ ${cleaned}`;
+    const parsed = parseD20FormulaParts(`1d20 ${signed}`);
+    return { flat: parsed.flatBonus, dice: parsed.extraDice };
+  };
+
+  // 1. D20 Checks, Skills, Initiative, Saving Throws, Death Saves
+  if (["skill", "ability", "initiative", "saving-throw", "death-save"].includes(reqType)) {
+    const isAbilityCheck = ["skill", "ability", "initiative"].includes(reqType);
+    const modRaw =
+      reqType === "initiative"
+        ? b20Req.initiative
+        : reqType === "death-save"
+          ? b20Req.modifier || "0"
+          : b20Req.modifier || "+0";
+    const modParsed = parseExtraStr(String(modRaw ?? "0"));
+    const customParsed = parseExtraStr(customDiceRaw);
+    const bonus = modParsed.flat + customParsed.flat;
+    const extraDice = [...modParsed.dice, ...customParsed.dice];
+
+    if (
+      guidance &&
+      isAbilityCheck &&
+      !extraDice.some((d) => d.sign > 0 && d.count === 1 && d.sides === 4)
+    ) {
+      extraDice.push({ sign: 1, count: 1, sides: 4 });
+    }
+
+    const { rollDatas, winningTotal } = rollCustomD20Entries({
+      mode: effectiveMode,
+      bonus,
+      extraDiceSpecs: extraDice,
+      critThreshold: 20,
+      d20Roller: rollCheckD20,
+      rng,
+    });
+
+    let title = "";
+    if (reqType === "skill") title = `${b20Req.skill || b20Req.name || "Skill"} (${modRaw})`;
+    else if (reqType === "ability") title = `${b20Req.name || "Ability"} (${modRaw})`;
+    else if (reqType === "saving-throw") title = `${b20Req.name || "Save"} Save (${modRaw})`;
+    else if (reqType === "initiative") title = `Initiative (${modRaw})`;
+    else title = "Death Saving Throw";
+
+    const rollInfo = [];
+    if (Array.isArray(b20Req.effects) && b20Req.effects.length > 0) {
+      rollInfo.push(["Effects", b20Req.effects.join(", ")]);
+    }
+
+    const isInit = reqType === "initiative";
+    return {
+      handled: true,
+      payload: {
+        characterName,
+        avatarUrl,
+        whisperMode,
+        title,
+        source: null,
+        attributes: {},
+        description: "",
+        open: false,
+        rollInfo,
+        attackRolls: rollDatas,
+        damageRolls: [],
+        totalRolls: [],
+        playSound: true,
+        isInitiative: isInit,
+        includeTracker: Boolean(isInit && includeTracker),
+        initiativeTotal: isInit ? winningTotal : null,
+      },
+    };
+  }
+
+  // 2. Attacks & Spell Attacks (including Save/Healing Spells)
+  if (reqType === "attack" || reqType === "spell-attack") {
+    const isSpell = reqType === "spell-attack";
+    const name = String(b20Req.name || "Attack");
+    const isChromaticOrb = /chromatic orb/i.test(name);
+    const cardOutlierMode = isChromaticOrb ? "chromatic_orb" : isSpell ? "spell" : "none";
+    const effCritLimit = Math.min(
+      clampInt(b20Req["critical-limit"] ?? 20, 18, 20, 20),
+      clampInt(critThreshold, 18, 20, 20)
+    );
+
+    let attackRolls = [];
+    let isCrit = false;
+    if (b20Req.rollAttack !== false && b20Req["to-hit"] !== undefined && b20Req["to-hit"] !== null) {
+      const hitParsed = parseExtraStr(String(b20Req["to-hit"]));
+      const customParsed = parseExtraStr(customDiceRaw);
+      const rolledAtk = rollCustomD20Entries({
+        mode: effectiveMode,
+        bonus: hitParsed.flat + customParsed.flat,
+        extraDiceSpecs: [...hitParsed.dice, ...customParsed.dice],
+        critThreshold: effCritLimit,
+        d20Roller: rollD20,
+        rng,
+      });
+      attackRolls = rolledAtk.rollDatas;
+      isCrit = rolledAtk.isCrit;
+    } else {
+      isCrit = Boolean(b20Req.rollCritical);
+    }
+
+    const damageRolls = [];
+    const damages = Array.isArray(b20Req.damages) ? b20Req.damages : [];
+    const damageTypes = Array.isArray(b20Req["damage-types"]) ? b20Req["damage-types"] : [];
+    const critDamages = Array.isArray(b20Req["critical-damages"])
+      ? b20Req["critical-damages"]
+      : [];
+    const critDamageTypes = Array.isArray(b20Req["critical-damage-types"])
+      ? b20Req["critical-damage-types"]
+      : [];
+
+    if (b20Req.rollDamage !== false && damages.length > 0) {
+      const seenOther = {};
+      const bladeCounts = {};
+      for (const dt of damageTypes) {
+        const s = String(dt || "");
+        if (s.includes("(Booming Blade)") || s.includes("(Green-Flame Blade)")) {
+          const base = s.replace(/\s*\((?:Booming|Green-Flame) Blade\)/g, "");
+          bladeCounts[base] = (bladeCounts[base] || 0) + 1;
+        }
+      }
+      const bladePos = {};
+      const conditionalIndices = new Set();
+
+      for (let i = 0; i < damages.length; i++) {
+        const rawFormula = String(damages[i] || "").trim();
+        if (!rawFormula) continue;
+        const dmgType = String(damageTypes[i] || "Damage");
+        let flags = DAMAGE_FLAGS.REGULAR;
+        if (
+          [
+            "Healing",
+            "Temp HP",
+            "Alchemical Savant Healing",
+            "Enhanced Bond Healing",
+            "Spiritual Focus Healing",
+          ].includes(dmgType) ||
+          /\b(?:Healing|Temp HP)\b/i.test(dmgType)
+        ) {
+          flags = DAMAGE_FLAGS.HEALING;
+        } else if (i === 0) {
+          flags = DAMAGE_FLAGS.REGULAR;
+        } else if (i === 1 && b20Req.is_versatile) {
+          flags = DAMAGE_FLAGS.VERSATILE;
+        } else {
+          flags = DAMAGE_FLAGS.ADDITIONAL;
+        }
+
+        if (dmgType.includes("(Booming Blade)") || dmgType.includes("(Green-Flame Blade)")) {
+          const base = dmgType.replace(/\s*\((?:Booming|Green-Flame) Blade\)/g, "");
+          bladePos[base] = (bladePos[base] || 0) + 1;
+          if (bladePos[base] >= bladeCounts[base]) flags = DAMAGE_FLAGS.CONDITIONAL;
+        } else if (dmgType.includes("(") && dmgType.includes(")")) {
+          const base = dmgType.split("(")[0].trim();
+          const isHand = dmgType.includes("(1-Hand)") || dmgType.includes("(2-Hand)");
+          const isHp = dmgType.includes("(Full HP)") || dmgType.includes("(Missing HP)");
+          if (!isHand && !isHp) {
+            if (seenOther[base]) flags = DAMAGE_FLAGS.CONDITIONAL;
+            seenOther[base] = true;
+          }
+        } else if (name.toLowerCase().includes("booming blade") && dmgType === "Thunder") {
+          flags = DAMAGE_FLAGS.CONDITIONAL;
+        } else if (name.toLowerCase().includes("green flame blade") && dmgType === "Fire") {
+          flags = DAMAGE_FLAGS.CONDITIONAL;
+        }
+
+        if (flags & DAMAGE_FLAGS.CONDITIONAL) conditionalIndices.add(i);
+
+        const parsedF = parseDiceFormula(rawFormula);
+        const useOrbDoubles =
+          isChromaticOrb &&
+          (flags & DAMAGE_FLAGS.HEALING) === 0 &&
+          parsedF.terms.length > 0 &&
+          parsedF.terms[0].sides === 8 &&
+          parsedF.terms[0].count >= 3;
+        const rolled = rollParsedDamage(rawFormula, {
+          guaranteedDoubles: useOrbDoubles,
+          outlierMode: useOrbDoubles ? "chromatic_orb" : cardOutlierMode,
+          sortDice: useOrbDoubles && Boolean(sortOrbDice),
+          rng,
+        });
+        const box = parseInlineRollBox(rolled.expr);
+        const rollData = buildFoundryRollData(
+          box ? box.formula : rolled.formula,
+          box ? box.breakdown : "",
+          rolled.total
+        );
+        const suffix = (flags & DAMAGE_FLAGS.HEALING) === 0 && !/\bDamage$/i.test(dmgType) ? " Damage" : "";
+        damageRolls.push({
+          label: `${dmgType}${suffix}`,
+          rollData,
+          flags,
+        });
+      }
+
+      if (isCrit) {
+        const srcCritFormulas = critDamages.length > 0 ? critDamages : damages;
+        const srcCritTypes = critDamageTypes.length > 0 ? critDamageTypes : damageTypes;
+        for (let i = 0; i < srcCritFormulas.length; i++) {
+          if (conditionalIndices.has(i)) continue;
+          const rawFormula = String(srcCritFormulas[i] || "").trim();
+          if (!rawFormula) continue;
+          const parsedF = parseDiceFormula(rawFormula);
+          if (parsedF.terms.length === 0) continue;
+          const dmgType = String(srcCritTypes[i] || damageTypes[i] || "Damage");
+          if (/\b(?:Healing|Temp HP)\b/i.test(dmgType)) continue;
+          let flags = DAMAGE_FLAGS.REGULAR;
+          if (i === 0) flags = DAMAGE_FLAGS.REGULAR;
+          else if (i === 1 && b20Req.is_versatile) flags = DAMAGE_FLAGS.VERSATILE;
+          else flags = DAMAGE_FLAGS.ADDITIONAL;
+
+          const rolled = rollParsedDamage(rawFormula, {
+            isCritDamage: true,
+            outlierMode: cardOutlierMode,
+            sortDice: isChromaticOrb && Boolean(sortOrbDice),
+            rng,
+          });
+          if (rolled.dice.length === 0) continue;
+          const box = parseInlineRollBox(rolled.expr);
+          const rollData = buildFoundryRollData(
+            box ? box.formula : rolled.formula,
+            box ? box.breakdown : "",
+            rolled.total
+          );
+          const critLabel = /\bCritical Damage$/i.test(dmgType)
+            ? dmgType
+            : /\bDamage$/i.test(dmgType)
+              ? dmgType.replace(/\bDamage$/i, "Critical Damage")
+              : `${dmgType} Critical Damage`;
+          damageRolls.push({
+            label: critLabel,
+            rollData,
+            flags: flags | DAMAGE_FLAGS.CRITICAL,
+          });
+        }
+      }
+    }
+
+    let source = null;
+    const attributes = {};
+    const rollInfo = [];
+
+    if (isSpell) {
+      source = b20Req["level-school"] || null;
+      if (source && b20Req["cast-at"]) {
+        source = `${source} (Cast at ${b20Req["cast-at"]} Level)`;
+      }
+      if (b20Req["casting-time"]) attributes["Casting Time"] = b20Req["casting-time"];
+      if (b20Req.duration) attributes["Duration"] = b20Req.duration;
+      if (b20Req.components) attributes["Components"] = b20Req.components;
+      if (b20Req.range) {
+        attributes["Range"] = b20Req.range;
+        rollInfo.push(["Range", b20Req.range]);
+      }
+      if (b20Req.aoe) {
+        attributes["Area of Effect"] = b20Req.aoe;
+        rollInfo.push(["Area of Effect", b20Req.aoe]);
+      }
+      if (b20Req["aoe-shape"]) {
+        attributes["AoE Shape"] = b20Req["aoe-shape"];
+        rollInfo.push(["AoE Shape", b20Req["aoe-shape"]]);
+      }
+      if (b20Req.ritual) attributes["Ritual"] = "Can be cast as a ritual";
+      if (b20Req.concentration) attributes["Concentration"] = "Requires Concentration";
+      if (b20Req["cast-at"]) rollInfo.push(["Cast at", `${b20Req["cast-at"]} Level`]);
+    } else if (b20Req.range) {
+      attributes["Range"] = b20Req.range;
+      if (b20Req.aoe) attributes["Area of Effect"] = b20Req.aoe;
+      if (b20Req["aoe-shape"]) attributes["AoE Shape"] = b20Req["aoe-shape"];
+    }
+
+    if (Array.isArray(b20Req.effects) && b20Req.effects.length > 0) {
+      rollInfo.push(["Effects", b20Req.effects.join(", ")]);
+    }
+    if (b20Req.mastery) rollInfo.push(["Mastery", b20Req.mastery]);
+    if (b20Req["save-dc"] !== undefined && b20Req["save-dc"] !== null) {
+      rollInfo.push(["Save", `${b20Req["save-ability"] || "Save"} DC ${b20Req["save-dc"]}`]);
+    }
+    if (b20Req["cunning-strike-effects"]) {
+      rollInfo.push(["Cunning Strike Effects", b20Req["cunning-strike-effects"]]);
+    }
+
+    const totalRolls = buildFoundryTotalRolls(damageRolls, {
+      hasAttack: attackRolls.length > 0,
+    });
+
+    return {
+      handled: true,
+      payload: {
+        characterName,
+        avatarUrl,
+        whisperMode,
+        title: name,
+        source,
+        attributes,
+        description: String(b20Req.description || ""),
+        open: false,
+        rollInfo,
+        attackRolls,
+        damageRolls,
+        totalRolls,
+        playSound: attackRolls.length > 0 || damageRolls.length > 0,
+        isInitiative: false,
+        includeTracker: false,
+        initiativeTotal: null,
+      },
+    };
+  }
+
+  // 3. Hit Dice / Custom Dice Rolls
+  const rawFormula = String(
+    b20Req["hit-dice"] || b20Req.roll || b20Req.modifier || ""
+  ).trim();
+  if (!rawFormula) return { handled: false };
+  const rolled = rollParsedDamage(rawFormula, { rng });
+  const box = parseInlineRollBox(rolled.expr);
+  const rollData = buildFoundryRollData(
+    box ? box.formula : rolled.formula,
+    box ? box.breakdown : "",
+    rolled.total
+  );
+  const title =
+    reqType === "hit-dice"
+      ? `Hit Dice${b20Req.multiclass && b20Req.class ? ` (${b20Req.class})` : ""}`
+      : `${b20Req.name || reqType} (${rawFormula})`;
+
+  return {
+    handled: true,
+    payload: {
+      characterName,
+      avatarUrl,
+      whisperMode,
+      title,
+      source: null,
+      attributes: {},
+      description: "",
+      open: false,
+      rollInfo: [],
+      attackRolls: [rollData],
+      damageRolls: [],
+      totalRolls: [],
+      playSound: true,
+      isInitiative: false,
+      includeTracker: false,
+      initiativeTotal: null,
+    },
   };
 }

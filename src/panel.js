@@ -34,6 +34,7 @@ const DEFAULT_STATE = {
   damageBonus: 0,
   mode: "normal",
   whisperMode: "public",
+  vttTarget: "auto",
   interceptBeyond20: true,
   bladesongActive: false,
   pactBladeActive: false,
@@ -98,6 +99,7 @@ const el = {
   syncFeedback: document.getElementById("sync-feedback"),
   selectMode: document.getElementById("select-mode"),
   selectWhisper: document.getElementById("select-whisper"),
+  selectVttTarget: document.getElementById("select-vtt-target"),
   classToggles: document.getElementById("class-toggles"),
   wrapSortOrb: document.getElementById("wrap-sort-orb"),
   checkInterceptB20: document.getElementById("check-intercept-b20"),
@@ -420,14 +422,23 @@ async function copyToClipboard(text) {
 
 async function refreshRoll20Status() {
   el.btnStatus.className = "status-pill status-checking";
-  el.btnStatus.textContent = "Checking Roll20...";
-  const res = await sendRuntimeMessage({ type: "CHECK_ROLL20_STATUS" });
-  if (res && res.connected) {
+  el.btnStatus.textContent = "Checking VTT...";
+  const res = await sendRuntimeMessage({ type: "CHECK_VTT_STATUS" });
+  const fvttOk = Boolean(res?.vtts?.fvtt?.connected);
+  const r20Ok = Boolean(res?.vtts?.roll20?.connected);
+  if (fvttOk && r20Ok) {
+    el.btnStatus.className = "status-pill status-connected";
+    el.btnStatus.textContent = "Foundry + Roll20";
+  } else if (fvttOk) {
+    el.btnStatus.className = "status-pill status-connected";
+    el.btnStatus.textContent = "Foundry Connected";
+  } else if (r20Ok || (res && res.connected)) {
     el.btnStatus.className = "status-pill status-connected";
     el.btnStatus.textContent = "Roll20 Connected";
   } else if (res && res.needsReload) {
     el.btnStatus.className = "status-pill status-fallback";
-    el.btnStatus.textContent = "Reload Roll20 Tab";
+    el.btnStatus.textContent =
+      res.reloadVtt === "fvtt" ? "Reload Foundry Tab" : "Reload Roll20 Tab";
   } else {
     el.btnStatus.className = "status-pill status-fallback";
     el.btnStatus.textContent = "Clipboard Fallback";
@@ -454,7 +465,7 @@ function renderRollLog() {
     const p = document.createElement("p");
     p.className = "empty-log";
     p.textContent =
-      "Click any spell, attack, skill, save, or feature above to post to Roll20.";
+      "Click any spell, attack, skill, save, or feature above to post to Foundry VTT or Roll20.";
     el.rollLog.appendChild(p);
     return;
   }
@@ -511,7 +522,7 @@ function renderRollLog() {
         `Crit: (${item.result.critDice.join(" + ")}) = +${item.result.critTotal}`
       );
     }
-    body.textContent = segments.join(" | ") || "Posted card to Roll20";
+    body.textContent = segments.join(" | ") || "Posted card to VTT";
 
     const actions = document.createElement("div");
     actions.className = "log-actions";
@@ -543,24 +554,39 @@ function renderRollLog() {
 }
 
 async function deliverMacroResult(result) {
+  const activeSheet = getActiveSheet();
+  const foundryPayload = result.foundryPayload
+    ? {
+        ...result.foundryPayload,
+        avatarUrl: result.foundryPayload.avatarUrl || activeSheet?.avatarUrl || null,
+      }
+    : null;
+
   const sendRes = await sendRuntimeMessage({
-    type: "SEND_TO_ROLL20",
+    type: "SEND_TO_VTT",
     message: result.macro,
+    foundryPayload,
     characterName: result.characterName,
+    vttTarget: state.vttTarget || "auto",
   });
 
-  let deliveryLabel = "Sent to Roll20";
+  let deliveryLabel =
+    sendRes?.vtt === "fvtt" ? "Sent to Foundry" : "Sent to Roll20";
   if (!sendRes || !sendRes.ok) {
     const copied = await copyToClipboard(result.macro);
-    if (sendRes?.reason === "TAB_UNREACHABLE") {
-      deliveryLabel = copied ? "Reload Roll20 (Copied)" : "Reload Roll20 Tab";
+    if (sendRes?.reason === "FVTT_NOT_LOGGED_IN") {
+      deliveryLabel = copied ? "Join Foundry World (Copied)" : "Join Foundry World";
+    } else if (sendRes?.reason === "TAB_UNREACHABLE") {
+      const vttLabel = sendRes?.vtt === "fvtt" ? "Foundry" : "Roll20";
+      deliveryLabel = copied ? `Reload ${vttLabel} (Copied)` : `Reload ${vttLabel} Tab`;
     } else {
       deliveryLabel = copied ? "Copied to Clipboard" : "Macro Ready";
     }
     refreshRoll20Status();
   } else {
     el.btnStatus.className = "status-pill status-connected";
-    el.btnStatus.textContent = "Roll20 Connected";
+    el.btnStatus.textContent =
+      sendRes.vtt === "fvtt" ? "Foundry Connected" : "Roll20 Connected";
   }
 
   rollHistory.unshift({
@@ -1458,6 +1484,9 @@ function renderStateToInputs() {
   el.inputDmgMod.value = String(state.damageBonus ?? 0);
   el.selectMode.value = state.mode;
   el.selectWhisper.value = state.whisperMode;
+  if (el.selectVttTarget) {
+    el.selectVttTarget.value = state.vttTarget || "auto";
+  }
   if (el.checkInterceptB20) {
     el.checkInterceptB20.checked = state.interceptBeyond20 !== false;
   }
@@ -1523,6 +1552,13 @@ function bindEvents() {
     state.whisperMode = el.selectWhisper.value;
     saveState();
   });
+
+  if (el.selectVttTarget) {
+    el.selectVttTarget.addEventListener("change", () => {
+      state.vttTarget = el.selectVttTarget.value || "auto";
+      saveState();
+    });
+  }
 
   if (el.checkInterceptB20) {
     el.checkInterceptB20.addEventListener("change", () => {
