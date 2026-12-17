@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>REROLL for beyond20</title>
+    <link rel="stylesheet" href="./panel.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <h1>REROLL</h1>
+          <span class="beta-tag">for beyond20</span>
+        </div>
+        <div class="topbar-actions">
+          <button
+            id="btn-status"
+            class="status-pill status-checking"
+            type="button"
+            title="Click to re-check Roll20 tab connection"
+          >
+            Checking Roll20...
+          </button>
+          <button
+            id="btn-sidepanel"
+            class="ghost-btn"
+            type="button"
+            title="Open docked in Chrome Side Panel"
+          >
+            Side Panel
+          </button>
+        </div>
+      </header>
+
+      <section class="card stats-card" aria-label="Character Sheet Summary">
+        <div class="card-header">
+          <div class="char-title-block">
+            <h2 id="char-heading">Sassette</h2>
+            <p id="char-sub" class="char-sub">Wizard (Bladesinger) 5 · 2025 Rules</p>
+          </div>
+          <div class="header-btns">
+            <button
+              id="btn-sync-ddb"
+              class="sync-btn"
+              type="button"
+              title="Sync full character sheet (abilities, saves, skills, attacks, spells, features) from open D&amp;D Beyond tab"
+            >
+              Sync Full Sheet
+            </button>
+          </div>
+        </div>
+
+        <div class="summary-strip" id="derived-bar">
+          <div class="stat-pill"><span>AC</span><strong id="out-ac">16</strong></div>
+          <div class="stat-pill"><span>HP</span><strong id="out-hp">32/32</strong></div>
+          <div class="stat-pill stat-accent"><span id="lbl-atk">Spell Atk</span><strong id="out-atk">+7</strong></div>
+          <div class="stat-pill"><span id="lbl-dc">Save DC</span><strong id="out-dc">15</strong></div>
+          <div class="stat-pill"><span>PB</span><strong id="out-pb">+3</strong></div>
+          <button
+            id="btn-roll-init"
+            class="stat-pill stat-btn"
+            type="button"
+            title="Roll Initiative (Best of 3 d20 · single die)"
+          >
+            <span>Init</span>
+            <strong id="out-init">+3</strong>
+          </button>
+        </div>
+
+        <details class="stats-overrides">
+          <summary>Manual Stats &amp; Overrides · <span id="out-cantrip">2 dice</span> · <span id="out-cast-stat">INT +4</span></summary>
+          <div class="stats-grid">
+            <label class="field field-wide">
+              <span>Character Name</span>
+              <input id="input-name" type="text" value="Sassette" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>Level</span>
+              <input id="input-level" type="number" min="1" max="20" value="5" />
+            </label>
+            <label class="field">
+              <span>Cast Stat</span>
+              <select id="select-spell-ability">
+                <option value="INT">INT</option>
+                <option value="WIS">WIS</option>
+                <option value="CHA">CHA</option>
+                <option value="STR">STR</option>
+                <option value="DEX">DEX</option>
+                <option value="CON">CON</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Stat Score</span>
+              <input id="input-int" type="number" min="1" max="30" value="18" />
+            </label>
+            <label class="field">
+              <span>Crit On</span>
+              <select id="select-crit-thresh">
+                <option value="20">20</option>
+                <option value="19">19–20</option>
+                <option value="18">18–20</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Focus</span>
+              <input id="input-focus" type="number" min="-5" max="10" value="0" />
+            </label>
+            <label class="field">
+              <span>Dmg Mod</span>
+              <input id="input-dmg-mod" type="number" min="-10" max="30" value="0" />
+            </label>
+          </div>
+        </details>
+
+        <div id="sync-feedback" class="feedback-line" aria-live="polite"></div>
+      </section>
+
+      <section class="card mode-card" aria-label="Roll Mode and Output Controls">
+        <div class="card-header">
+          <h2>Roll &amp; Crit Mode</h2>
+          <span class="hint">atk: best of 2 · save/chk/dmg: best of 3</span>
+        </div>
+
+        <div class="mode-row">
+          <label class="field field-grow">
+            <span>d20 Mode (Single-Die Display)</span>
+            <select id="select-mode"></select>
+          </label>
+          <label class="field">
+            <span>Output</span>
+            <select id="select-whisper">
+              <option value="public">Public</option>
+              <option value="self">Whisper Self</option>
+              <option value="gm">Whisper GM</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="class-toggles" class="toggle-row class-toggle-row"></div>
+
+        <div class="toggle-row">
+          <label class="check-pill check-class-green" title="Automatically adjust rolls clicked directly via Beyond20 on D&amp;D Beyond">
+            <input id="check-intercept-b20" type="checkbox" checked />
+            <span>Intercept Beyond20</span>
+          </label>
+          <label class="check-pill">
+            <input id="check-bless" type="checkbox" />
+            <span>+ Bless (1d4)</span>
+          </label>
+          <label id="wrap-sort-orb" class="check-pill">
+            <input id="check-sort-orb" type="checkbox" />
+            <span>Sort Orb d8s</span>
+          </label>
+          <label class="check-pill" title="Append &amp;{tracker} when rolling Initiative">
+            <input id="check-tracker" type="checkbox" checked />
+            <span>Init → Tracker</span>
+          </label>
+        </div>
+      </section>
+
+      <nav class="sheet-tabs" id="sheet-tabs" role="tablist" aria-label="Character Sheet Sections">
+        <button class="tab-btn is-active" data-tab="spells" role="tab" aria-selected="true" type="button">
+          Spells <span class="tab-count" id="count-spells">3</span>
+        </button>
+        <button class="tab-btn" data-tab="attacks" role="tab" aria-selected="false" type="button">
+          Attacks <span class="tab-count" id="count-attacks">2</span>
+        </button>
+        <button class="tab-btn" data-tab="checks" role="tab" aria-selected="false" type="button">
+          Checks &amp; Saves
+        </button>
+        <button class="tab-btn" data-tab="features" role="tab" aria-selected="false" type="button">
+          Features <span class="tab-count" id="count-features">2</span>
+        </button>
+      </nav>
+
+      <!-- Tab 1: Spells -->
+      <section id="pane-spells" class="tab-pane is-active" role="tabpanel" aria-label="Spells">
+        <div class="spell-filter-row">
+          <input id="input-spell-filter" type="search" placeholder="Filter spells..." autocomplete="off" />
+          <select id="select-spell-level" aria-label="Filter spell level">
+            <option value="all">All Levels</option>
+            <option value="0">Cantrips</option>
+            <option value="1">1st Level</option>
+            <option value="2">2nd Level</option>
+            <option value="3">3rd Level</option>
+            <option value="4">4th Level</option>
+            <option value="5">5th Level</option>
+            <option value="6">6th Level</option>
+            <option value="7">7th Level</option>
+            <option value="8">8th Level</option>
+            <option value="9">9th Level</option>
+          </select>
+        </div>
+        <div id="spells-list" class="spells-stack"></div>
+      </section>
+
+      <!-- Tab 2: Attacks -->
+      <section id="pane-attacks" class="tab-pane" role="tabpanel" aria-label="Weapon Attacks and Actions">
+        <div id="attacks-list" class="spells-stack"></div>
+      </section>
+
+      <!-- Tab 3: Checks & Saves -->
+      <section id="pane-checks" class="tab-pane" role="tabpanel" aria-label="Ability Checks, Saving Throws, Initiative, and Skills">
+        <div class="quick-checks-row">
+          <button id="btn-roll-init-tab" class="cast-btn cast-init" type="button">
+            Roll Initiative (<span id="out-init-tab">+3</span>)
+          </button>
+          <button id="btn-roll-conc" class="cast-btn cast-conc" type="button">
+            Concentration (<span id="out-conc">+2</span>)
+          </button>
+          <button id="btn-roll-death" class="cast-btn cast-death" type="button">
+            Death Save
+          </button>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Abilities &amp; Saving Throws</h2>
+            <span class="hint">Best of 3 d20 · single die</span>
+          </div>
+          <div id="abilities-grid" class="abilities-grid"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Skills (2025)</h2>
+            <span class="hint">Best of 3 d20 · single die</span>
+          </div>
+          <div id="skills-grid" class="skills-grid"></div>
+        </div>
+      </section>
+
+      <!-- Tab 4: Features -->
+      <section id="pane-features" class="tab-pane" role="tabpanel" aria-label="Class Features, Species Traits, and Feats">
+        <div id="features-list" class="spells-stack"></div>
+      </section>
+
+      <section class="card log-card" aria-label="Live Transparent Roll Feed">
+        <div class="card-header">
+          <h2>Transparent Roll Log</h2>
+          <button id="btn-clear-log" class="ghost-btn" type="button">Clear</button>
+        </div>
+        <div id="roll-log" class="roll-log">
+          <p class="empty-log">Click any spell, attack, skill, save, or feature above to post to Roll20.</p>
+        </div>
+      </section>
+    </div>
+
+    <script type="module" src="./panel.js"></script>
+  </body>
+</html>

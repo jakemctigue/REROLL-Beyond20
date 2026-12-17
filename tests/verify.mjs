@@ -1,0 +1,1176 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  CHROMATIC_DAMAGE_TYPES,
+  ROLL_MODES,
+  cleanRangeText,
+  computeBladesingerStats,
+  computeCharacterStats,
+  formatDamageRoll,
+  formatOrdinal,
+  parseDefaultTemplateMacro,
+  rollChromaticOrbDice,
+  rollCheckD20,
+  rollD20,
+  rollD20Check,
+  rollDamageDie,
+  rollParsedDamage,
+  rollSheetFeature,
+  rollSheetSpell,
+  rollSpell,
+  rollWeaponAttack,
+  transformBeyond20Macro,
+} from "../src/dice-engine.mjs";
+import {
+  SKILLS_2025,
+  buildDefaultSheet,
+  normalizeSyncedSheet,
+} from "../src/rules-2025.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, "..");
+
+function assertBalanced(str, context) {
+  let sq = 0;
+  let cu = 0;
+  let pa = 0;
+  for (const ch of str) {
+    if (ch === "[") sq++;
+    else if (ch === "]") sq--;
+    else if (ch === "{") cu++;
+    else if (ch === "}") cu--;
+    else if (ch === "(") pa++;
+    else if (ch === ")") pa--;
+    assert.ok(sq >= 0, `Unmatched ']' in ${context}: ${str}`);
+    assert.ok(cu >= 0, `Unmatched '}' in ${context}: ${str}`);
+    assert.ok(pa >= 0, `Unmatched ')' in ${context}: ${str}`);
+  }
+  assert.equal(sq, 0, `Unbalanced brackets [] in ${context}: ${str}`);
+  assert.equal(cu, 0, `Unbalanced braces {} in ${context}: ${str}`);
+  assert.equal(pa, 0, `Unbalanced parens () in ${context}: ${str}`);
+}
+
+const BANNED_TOKENS = [
+  "&{template:atkdmg}",
+  "[INT+PB]",
+  "[BLESS]",
+  "{{desc=",
+  "{{crit1=",
+  "CRITICAL HIT",
+  "(Crit)",
+  "[[ [[",
+  "~",
+  "kh",
+  "1d0",
+  "1d0cs0cf2",
+  "Legacy •",
+  "Attack Type",
+  "{{Reach=",
+  "ft.Reach",
+  "Effects=Bladesong",
+];
+
+function assertCleanMacro(macro, ctx) {
+  assert.ok(!/[\r\n]/.test(macro), `Macro contains newline in ${ctx}`);
+  assert.ok(macro.includes("&{template:default}"), `Missing &{template:default} in ${ctx}: ${macro}`);
+  assertBalanced(macro, ctx);
+  for (const banned of BANNED_TOKENS) {
+    assert.ok(!macro.includes(banned), `Macro must not contain '${banned}' in ${ctx}: ${macro}`);
+  }
+}
+
+// 1. Manifest V3 v0.6.0-beta (REROLL for beyond20) & PNG Icons validation
+{
+  const manifestPath = path.join(rootDir, "manifest.json");
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  assert.equal(manifest.manifest_version, 3, "manifest_version must be 3");
+  assert.equal(manifest.name, "REROLL for beyond20", "manifest.name must be REROLL for beyond20");
+  assert.equal(manifest.version, "0.6.0", "manifest.version must be 0.6.0");
+  assert.equal(manifest.version_name, "0.6.0-beta", "manifest.version_name must be 0.6.0-beta");
+  assert.match(manifest.version, /^\d+(\.\d+){0,3}$/, "MV3 version must be numeric dot-separated");
+  assert.ok(
+    (manifest.web_accessible_resources?.[0]?.resources || []).includes("src/rules-2025.mjs"),
+    "manifest.json web_accessible_resources must include src/rules-2025.mjs"
+  );
+  assert.ok(
+    (manifest.web_accessible_resources?.[0]?.matches || []).includes("*://app.roll20.net/*"),
+    "manifest.json web_accessible_resources must include *://app.roll20.net/* for Roll20 interceptor"
+  );
+
+  const referencedPaths = [
+    manifest.background?.service_worker,
+    manifest.action?.default_popup,
+    manifest.side_panel?.default_path,
+    ...Object.values(manifest.icons || {}),
+    ...Object.values(manifest.action?.default_icon || {}),
+    ...(manifest.content_scripts || []).flatMap((cs) => cs.js || []),
+    ...(manifest.web_accessible_resources || []).flatMap((war) => war.resources || []),
+  ].filter(Boolean);
+
+  for (const rel of referencedPaths) {
+    const abs = path.join(rootDir, rel);
+    assert.ok(fs.existsSync(abs), `Missing manifest-referenced file: ${rel}`);
+    if (rel.endsWith(".png")) {
+      const buf = fs.readFileSync(abs);
+      assert.equal(buf[0], 0x89, `${rel} invalid PNG byte 0`);
+      assert.equal(buf[1], 0x50, `${rel} invalid PNG byte 1`);
+      assert.equal(buf[2], 0x4e, `${rel} invalid PNG byte 2`);
+      assert.equal(buf[3], 0x47, `${rel} invalid PNG byte 3`);
+    }
+  }
+  console.log("[PASS] Manifest V3 v0.6.0-beta (REROLL for beyond20) structure, web_accessible_resources, and PNG icons verified.");
+}
+
+// 2. Monte Carlo verification: Best-of-2 d20, Uncapped Best-of-3 Damage, 100% Chromatic Orb Doubles
+{
+  const TRIALS = 20000;
+
+  // d20 = Best of 2 (theoretical: P(=== 20) = 39/400 = 9.75%, mean = 13.825)
+  let d20Sum = 0;
+  let d20Twenties = 0;
+  for (let i = 0; i < TRIALS; i++) {
+    const v = rollD20();
+    assert.ok(v >= 1 && v <= 20, `d20 out of range: ${v}`);
+    d20Sum += v;
+    if (v === 20) d20Twenties++;
+  }
+  const d20CritPct = (d20Twenties / TRIALS) * 100;
+  const d20Mean = d20Sum / TRIALS;
+  assert.ok(
+    Math.abs(d20CritPct - 9.75) <= 1.2,
+    `Best-of-2 d20 P(===20) out of bounds (expected ~9.75%): ${d20CritPct.toFixed(2)}%`
+  );
+  assert.ok(
+    Math.abs(d20Mean - 13.825) <= 0.18,
+    `Best-of-2 d20 mean out of bounds (expected ~13.825): ${d20Mean.toFixed(3)}`
+  );
+
+  // Saves & Checks d20 = Best of 3 (theoretical: P(=== 20) = 14.2625%, mean = 15.4875)
+  let chkSum = 0;
+  let chkTwenties = 0;
+  for (let i = 0; i < TRIALS; i++) {
+    const v = rollCheckD20();
+    assert.ok(v >= 1 && v <= 20, `check d20 out of range: ${v}`);
+    chkSum += v;
+    if (v === 20) chkTwenties++;
+  }
+  const chkCritPct = (chkTwenties / TRIALS) * 100;
+  const chkMean = chkSum / TRIALS;
+  assert.ok(
+    Math.abs(chkCritPct - 14.2625) <= 1.3,
+    `Best-of-3 check d20 P(===20) out of bounds (expected ~14.26%): ${chkCritPct.toFixed(2)}%`
+  );
+  assert.ok(
+    Math.abs(chkMean - 15.4875) <= 0.18,
+    `Best-of-3 check d20 mean out of bounds (expected ~15.49): ${chkMean.toFixed(3)}`
+  );
+
+  // Damage dice = Uncapped Best of 3: P(=== N) = 1 - ((N - 1) / N)^3
+  const expectedMaxPct = { 6: 42.13, 8: 33.01, 10: 27.1, 12: 22.97 };
+  const dmgSummary = [];
+  for (const sides of [6, 8, 10, 12]) {
+    let hitsMax = 0;
+    for (let i = 0; i < TRIALS; i++) {
+      const v = rollDamageDie(sides);
+      assert.ok(v >= 1 && v <= sides, `d${sides} out of range: ${v}`);
+      if (v === sides) hitsMax++;
+    }
+    const pct = (hitsMax / TRIALS) * 100;
+    assert.ok(
+      Math.abs(pct - expectedMaxPct[sides]) <= 1.5,
+      `Uncapped best-of-3 d${sides} P(===${sides}) out of bounds (expected ~${expectedMaxPct[sides]}%): ${pct.toFixed(2)}%`
+    );
+    dmgSummary.push(`3d${sides}=${sides}(${pct.toFixed(1)}%)`);
+  }
+
+  // Chromatic Orb 100% guaranteed doubles across Slots 1–9 (2,000 trials each)
+  for (let slot = 1; slot <= 9; slot++) {
+    for (let i = 0; i < 2000; i++) {
+      const orb = rollChromaticOrbDice(slot, { sortDice: i % 2 === 0 });
+      assert.equal(orb.dice.length, 2 + slot, `Expected ${2 + slot} dice at slot ${slot}`);
+      for (const d of orb.dice) assert.ok(d >= 1 && d <= 8, `Orb d8 out of range: ${d}`);
+      assert.ok(
+        new Set(orb.dice).size < orb.dice.length,
+        `Chromatic Orb slot ${slot} missing doubles: ${JSON.stringify(orb.dice)}`
+      );
+    }
+  }
+
+  console.log(
+    `[PASS] Monte Carlo verified: atk best-of-2 d20 (mean=${d20Mean.toFixed(2)}, P(20)=${d20CritPct.toFixed(2)}%), save/chk best-of-3 d20 (mean=${chkMean.toFixed(2)}, P(20)=${chkCritPct.toFixed(2)}%), uncapped best-of-3 ${dmgSummary.join(", ")}, Chromatic Orb doubles=100.0% (18,000 casts).`
+  );
+}
+
+// 3. Single-die display on d20s & damage rolls, forced Crits (NOT best-of-2), and 2025 core spells
+{
+  const stats = computeBladesingerStats({ level: 4, intScore: 18, focusBonus: 0, damageBonus: 0 });
+
+  // Normal mode & Crit mode MUST emit 1 single d20 box (no `|`) and single face `(N)` inside tooltip
+  for (let i = 0; i < 200; i++) {
+    const norm = rollSpell({ spellId: "fire_bolt", stats, mode: "normal" });
+    assertCleanMacro(norm.macro, "fire_bolt normal");
+    assert.equal(norm.attack.rolls.length, 1, "Normal mode must emit 1 d20 box");
+    assert.ok(!norm.attack.attackRowExpr.includes("|"), "Normal mode must not have '|'");
+    assert.match(
+      norm.attack.attackRowExpr,
+      /^\{\[\[ -?\d+ \[1d20 \+ 6\] = \(\d+\) \+ 6\]\]\}$/,
+      `Single-die d20 format mismatch: ${norm.attack.attackRowExpr}`
+    );
+
+    const crit = rollSpell({ spellId: "poison_spray", stats, mode: "crit1" });
+    assertCleanMacro(crit.macro, "poison_spray crit1");
+    assert.equal(crit.attack.rolls.length, 1, "Crit mode must emit 1 d20 box");
+    assert.equal(crit.attack.winningDie, 20, "Forced crit must always be 20");
+    assert.equal(crit.isCrit, true);
+    assert.ok(crit.macro.includes("{{Source=Necromancy Cantrip}}"), "Poison Spray must be 2025 Necromancy Cantrip");
+    assert.ok(crit.macro.includes("{{Range=30ft.}}"), "Poison Spray must be 2025 30ft. range");
+    assert.ok(
+      crit.macro.includes("{{Poison Spray={[[ 26 [1d20 + 6] = (20) + 6]]}}}"),
+      `Crit must show clean single (20) without 1d0cs formula: ${crit.macro}`
+    );
+    assert.ok(crit.macro.includes("{{Poison Critical Damage="), "Poison Spray crit must include Poison Critical Damage");
+  }
+
+  // Saves & Checks: Best of 3 d20 on non-crit, AND Crit modes work on saves & ability checks!
+  let checkRollSum = 0;
+  for (let i = 0; i < 3000; i++) {
+    const r = rollD20Check({
+      title: "Arcana (+6)",
+      bonus: 6,
+      characterName: "Sassette",
+      mode: "normal",
+    });
+    assertCleanMacro(r.macro, "rollD20Check normal");
+    assert.equal(r.attack.rolls.length, 1, "Normal check must emit 1 single d20 box");
+    assert.equal(r.attack.artificialCrit, false);
+    assert.ok(!r.macro.includes("|"), `Normal check must not contain '|': ${r.macro}`);
+    assert.match(
+      r.attack.attackRowExpr,
+      /^\{\[\[ \d+ \[1d20 \+ 6\] = \(\d+\) \+ 6\]\]\}$/,
+      `Save/check must show single die roll: ${r.attack.attackRowExpr}`
+    );
+    checkRollSum += r.attack.winningDie;
+  }
+  const checkRollMean = checkRollSum / 3000;
+  assert.ok(
+    Math.abs(checkRollMean - 15.4875) <= 0.35,
+    `rollD20Check mean out of bounds for Best-of-3 d20 (expected ~15.49): ${checkRollMean.toFixed(2)}`
+  );
+
+  // Crit modes on Saves & Ability Checks
+  const saveCrit1 = rollD20Check({ title: "Constitution Save (+6)", bonus: 6, characterName: "Sassette", mode: "crit1" });
+  assertCleanMacro(saveCrit1.macro, "save crit1");
+  assert.equal(saveCrit1.attack.winningDie, 20);
+  assert.equal(saveCrit1.attack.artificialCrit, true);
+  assert.ok(saveCrit1.macro.includes("{{Constitution Save (+6)={[[ 26 [1d20 + 6] = (20) + 6]]}}}"));
+
+  const checkCrit2 = rollD20Check({ title: "Intelligence (+4)", bonus: 4, characterName: "Sassette", mode: "crit2" });
+  assertCleanMacro(checkCrit2.macro, "ability check crit2");
+  assert.equal(checkCrit2.attack.rolls.length, 2);
+  assert.equal(checkCrit2.attack.rolls[0].die, 20);
+  assert.equal(checkCrit2.attack.rolls[0].discarded, false);
+  assert.equal(checkCrit2.attack.rolls[1].discarded, true);
+  assert.ok(checkCrit2.attack.attackRowExpr.startsWith("{[[ 24 [1d20 + 4] = (20) + 4]]} | [["), `Kept {20} must be first: ${checkCrit2.attack.attackRowExpr}`);
+
+  // Range cleaning checks
+  assert.equal(cleanRangeText("5ft.Reach"), "5ft.");
+  assert.equal(cleanRangeText("120 ft. Ranged"), "120ft.");
+  assert.equal(cleanRangeText("Self15ft. Cone"), "Self (15ft. Cone)");
+
+  // Damage expanded tooltips show 1 die face per nominal die (never 3 underlying dice)
+  const d1 = rollParsedDamage("1d10");
+  assert.match(d1.expr, /^\[\[ \d+ \[1d10\] = \(\d+\)\]\]$/, `1d10 must show 1 face: ${d1.expr}`);
+
+  const d2 = rollParsedDamage("1d8 + 4");
+  assert.match(d2.expr, /^\[\[ \d+ \[1d8 \+ 4\] = \(\d+\) \+ 4\]\]$/, `1d8 + 4 must show 1 face + 4: ${d2.expr}`);
+
+  const d3 = rollParsedDamage("2d6 + 3");
+  assert.match(d3.expr, /^\[\[ \d+ \[2d6 \+ 3\] = \(\d+ \+ \d+\) \+ 3\]\]$/, `2d6 + 3 must show 2 faces + 3: ${d3.expr}`);
+
+  // All 8 ROLL_MODES across core 2025 spells and damageBonus [0, 4]
+  let coreChecked = 0;
+  for (const spellId of ["fire_bolt", "poison_spray", "chromatic_orb"]) {
+    for (const level of [1, 5, 11, 17]) {
+      for (const dmgMod of [0, 4]) {
+        const s = computeBladesingerStats({ level, intScore: 18, damageBonus: dmgMod });
+        for (const { id: mode } of ROLL_MODES) {
+          const slotLevel = spellId === "chromatic_orb" ? ((level % 9) + 1) : 1;
+          const res = rollSpell({
+            spellId,
+            stats: s,
+            characterName: "Sassette",
+            mode,
+            slotLevel,
+            damageType: CHROMATIC_DAMAGE_TYPES[level % CHROMATIC_DAMAGE_TYPES.length],
+            bless: coreChecked % 2 === 0,
+          });
+          const ctx = `core ${spellId} L${level} dmgMod=${dmgMod} ${mode}`;
+          assertCleanMacro(res.macro, ctx);
+          // Kept roll is always first in advantage / crit2 / elven / disadvantage
+          if (mode === "advantage" || mode === "crit2" || mode === "elven" || mode === "disadvantage") {
+            assert.equal(res.attack.rolls[0].discarded, false, `First roll must be kept in ${ctx}`);
+            assert.ok(res.attack.attackRowExpr.startsWith("{[["), `Kept box must be first in ${ctx}: ${res.attack.attackRowExpr}`);
+          }
+          // Every d20 box in every mode shows a single integer face inside `(...)`
+          for (const r of res.attack.rolls) {
+            assert.match(
+              r.expr,
+              /\[1d20[^\]]*\] = \(\d+\)/,
+              `Every d20 box must show a single die face in ${ctx}: ${r.expr}`
+            );
+          }
+          // Damage row matches expected modifier display
+          const expectedDmg = formatDamageRoll(res.damageDice, res.sides, dmgMod);
+          assert.ok(res.macro.includes(`{{${res.damageType} Damage=${expectedDmg}}}`), `Bad damage row in ${ctx}`);
+          if (res.isCrit) {
+            const expectedCrit = formatDamageRoll(res.critDice, res.sides, 0);
+            assert.ok(
+              res.macro.includes(`{{${res.damageType} Critical Damage=${expectedCrit}}}`),
+              `Bad critical damage row in ${ctx}`
+            );
+          } else {
+            assert.ok(!res.macro.includes("Critical Damage"), `Unexpected Critical Damage in ${ctx}`);
+          }
+          coreChecked++;
+        }
+      }
+    }
+  }
+
+  console.log(`[PASS] Verified single-die d20s, forced green crits, single-face damage tooltips, and ${coreChecked} 2025 core spell permutations.`);
+}
+
+// 4. 2025 Ruleset Normalizer & Full D&D Beyond Character Sheet Sync + Full-Sheet Rolls
+{
+  const mockRawDdbSheet = {
+    characterId: "12345678",
+    characterName: "Sassette",
+    species: "High Elf",
+    classesText: "Wizard (Bladesinger) 5",
+    level: 5,
+    ac: 16,
+    pb: 3,
+    speed: 35,
+    hp: { current: 34, max: 34, temp: 0 },
+    initiativeBonus: 4,
+    spellcastingAbility: "INT",
+    spellAttackBonus: 7,
+    spellSaveDC: 15,
+    abilities: [
+      { abbr: "STR", score: 8, mod: -1 },
+      { abbr: "DEX", score: 16, mod: 3 },
+      { abbr: "CON", score: 14, mod: 2 },
+      { abbr: "INT", score: 18, mod: 4 },
+      { abbr: "WIS", score: 12, mod: 1 },
+      { abbr: "CHA", score: 10, mod: 0 },
+    ],
+    saves: [
+      { abbr: "STR", bonus: -1, proficient: false },
+      { abbr: "DEX", bonus: 3, proficient: false },
+      { abbr: "CON", bonus: 2, proficient: false },
+      { abbr: "INT", bonus: 7, proficient: true },
+      { abbr: "WIS", bonus: 4, proficient: true },
+      { abbr: "CHA", bonus: 0, proficient: false },
+    ],
+    skills: [
+      { name: "Acrobatics", bonus: 6, proficient: true },
+      { name: "Arcana", bonus: 10, proficient: true, expertise: true },
+      { name: "Stealth", bonus: 6, proficient: true },
+    ],
+    weapons: [
+      {
+        name: "Rapier",
+        attackType: "Melee Weapon",
+        range: "5ft.Reach",
+        toHit: 6,
+        damageFormula: "1d8 + 3",
+        damageType: "Piercing",
+        abilityMod: 3,
+        finesse: true,
+        twoHanded: false,
+        proficient: true,
+        mastery: "Vex",
+        properties: "Finesse",
+      },
+    ],
+    spells: [
+      // Legacy 2014 Poison Spray (MUST be upgraded to 2025 30ft. Attack!)
+      {
+        name: "Poison Spray (Legacy)",
+        level: 0,
+        school: "Conjuration",
+        range: "10ft.",
+        requiresSavingThrow: true,
+        saveAbility: "Constitution",
+        damageFormula: "2d12",
+        damageType: "Poison",
+        isLegacy: true,
+      },
+      // Duplicate Legacy + 2024 Chromatic Orb (MUST deduplicate to 1 2025 Chromatic Orb!)
+      {
+        name: "Chromatic Orb (Legacy)",
+        level: 1,
+        school: "Evocation",
+        range: "90ft.",
+        requiresAttackRoll: true,
+        damageFormula: "3d8",
+        damageType: "Cold",
+        isLegacy: true,
+      },
+      {
+        name: "Chromatic Orb",
+        level: 1,
+        school: "Evocation",
+        range: "90ft.",
+        requiresAttackRoll: true,
+        damageFormula: "3d8",
+        damageType: "Thunder",
+        isLegacy: false,
+      },
+      // Core 2025 Fire Bolt & Legacy True Strike (MUST upgrade True Strike to 2025!)
+      { name: "Fire Bolt", level: 0, school: "Evocation", range: "120ft.", requiresAttackRoll: true, damageFormula: "1d10", damageType: "Fire", isLegacy: false },
+      { name: "True Strike", level: 0, school: "Divination", range: "30ft.", isLegacy: true },
+      // 2025 Save & Utility spells
+      { name: "Fireball", level: 3, school: "Evocation", range: "150ft.", requiresSavingThrow: true, saveAbility: "Dexterity", damageFormula: "8d6", damageType: "Fire", canUpcast: true, isLegacy: false },
+      { name: "Shield", level: 1, school: "Abjuration", range: "Self", castingTime: "1 Reaction", duration: "1 Round", description: "+5 bonus to AC until the start of your next turn.", isLegacy: false },
+      // Non-2025 D&D Beyond sheet spells (MUST BE PRESERVED!)
+      { name: "Booming Blade", level: 0, school: "Evocation", range: "Self (5ft.)", isLegacy: false },
+      { name: "Shadow Blade", level: 2, school: "Illusion", range: "Self", requiresAttackRoll: true, damageFormula: "2d8", damageType: "Psychic", isLegacy: false },
+      { name: "Absorb Elements", level: 1, school: "Abjuration", range: "Self", castingTime: "1 Reaction", description: "Gain resistance to triggering elemental damage and +1d6 on next melee hit.", isLegacy: false },
+      { name: "Silvery Barbs", level: 1, school: "Enchantment", range: "60ft.", castingTime: "1 Reaction", description: "Force reroll and grant advantage to an ally.", isLegacy: false },
+    ],
+    features: [
+      { name: "Bladesong (Legacy)", source: "Legacy • Wizard", isLegacy: true, description: "Old bladesong." },
+      { name: "Bladesong", source: "Wizard", isLegacy: false, description: "2025 Bladesong: INT weapons and +INT to AC and Concentration." },
+      // Non-2025 feat present on DDB sheet (MUST BE PRESERVED!)
+      { name: "Elven Accuracy", source: "Feat", isLegacy: false, description: "Reroll one attack die when you have Advantage using DEX, INT, WIS, or CHA." },
+      { name: "Second Wind", source: "Fighter", isLegacy: false, description: "Regain 1d10 + 5 HP.", diceFormula: "1d10 + 5" },
+    ],
+  };
+
+  const sheet = normalizeSyncedSheet(mockRawDdbSheet, { level: 5, intScore: 18 });
+  assert.equal(sheet.synced, true);
+  assert.equal(sheet.abilities.length, 6);
+  assert.equal(sheet.saves.length, 6);
+  assert.equal(sheet.skills.length, SKILLS_2025.length);
+
+  // Poison Spray upgraded from Legacy Save to 2025 Attack
+  const poison = sheet.spells.find((s) => s.name === "Poison Spray");
+  assert.ok(poison, "Poison Spray missing from normalized sheet");
+  assert.equal(poison.rulesEdition, "2025");
+  assert.equal(poison.upgradedFromLegacy, true);
+  assert.equal(poison.rollKind, "attack");
+  assert.equal(poison.range, "30ft.");
+  assert.equal(poison.school, "Necromancy");
+
+  // Chromatic Orb deduplicated to 1 entry with guaranteed doubles
+  const orbs = sheet.spells.filter((s) => s.name === "Chromatic Orb");
+  assert.equal(orbs.length, 1, "Duplicate Legacy + 2025 Chromatic Orb must deduplicate to 1");
+  assert.equal(orbs[0].guaranteedDoubles, true);
+  assert.equal(orbs[0].rulesEdition, "2025");
+
+  // True Strike upgraded to 2025
+  const trueStrike = sheet.spells.find((s) => s.name === "True Strike");
+  assert.ok(trueStrike, "True Strike missing");
+  assert.equal(trueStrike.rollKind, "true_strike_2025");
+  assert.equal(trueStrike.rulesEdition, "2025");
+
+  // Non-2025 DDB spells & feats preserved!
+  for (const name of ["Booming Blade", "Shadow Blade", "Absorb Elements", "Silvery Barbs"]) {
+    const found = sheet.spells.find((s) => s.name === name);
+    assert.ok(found, `Non-2025 DDB spell '${name}' must be preserved when on sheet`);
+    assert.equal(found.rulesEdition, "ddb_extension", `'${name}' must have rulesEdition='ddb_extension'`);
+  }
+  const elvenAcc = sheet.features.find((f) => f.name === "Elven Accuracy");
+  assert.ok(elvenAcc && elvenAcc.rulesEdition === "ddb_extension", "Elven Accuracy feat must be preserved");
+  const bladesongs = sheet.features.filter((f) => f.name === "Bladesong");
+  assert.equal(bladesongs.length, 1, "Duplicate Bladesong must deduplicate to 1");
+  assert.equal(bladesongs[0].rulesEdition, "2025");
+
+  // Test rolling EVERY sheet type (Checks, Saves, Skills, Initiative, Weapons + Bladesong, Spells, Features)
+  const stats = computeBladesingerStats({ level: 5, intScore: 18 });
+  const rapier = sheet.weapons[0];
+
+  // Weapon without Bladesong vs with 2025 Bladesong INT upgrade (+3 DEX -> +4 INT => +1 to hit & dmg)
+  const wNormal = rollWeaponAttack({ weapon: rapier, stats, characterName: sheet.characterName, mode: "normal", bladesongActive: false });
+  assertCleanMacro(wNormal.macro, "rapier normal");
+  assert.equal(rapier.range, "5ft.", "Weapon range '5ft.Reach' must normalize to '5ft.'");
+  assert.equal(wNormal.attack.attackBonus, 6);
+  assert.equal(wNormal.bladesongApplied, false);
+  assert.ok(
+    wNormal.macro.startsWith("&{template:default} {{name=Sassette}} {{Rapier={[["),
+    `Rapier must match Beyond20 exact 2-row card: ${wNormal.macro}`
+  );
+
+  const wBladesong = rollWeaponAttack({ weapon: rapier, stats, characterName: sheet.characterName, mode: "crit2", bladesongActive: true });
+  assertCleanMacro(wBladesong.macro, "rapier bladesong crit2");
+  assert.equal(wBladesong.attack.attackBonus, 7, "Bladesong 2025 must upgrade Rapier from DEX (+6) to INT (+7)");
+  assert.equal(wBladesong.bladesongApplied, true);
+  assert.ok(
+    wBladesong.macro.startsWith("&{template:default} {{name=Sassette}} {{Rapier={[[ 27 [1d20 + 7] = (20) + 7]]} | [["),
+    `Rapier crit2 must match Beyond20 exact format with kept {20} first: ${wBladesong.macro}`
+  );
+  assert.ok(wBladesong.macro.includes("{{Piercing Critical Damage="));
+
+  // Skill check, Ability check, Saving throw, Concentration, Initiative + &{tracker}
+  const skillRoll = rollD20Check({ title: "Arcana (+10)", bonus: 10, characterName: sheet.characterName, mode: "normal" });
+  assertCleanMacro(skillRoll.macro, "skill Arcana");
+  assert.ok(skillRoll.macro.includes("{{Arcana (+10)={[["));
+
+  const concRoll = rollD20Check({ title: "Constitution Save (+6)", bonus: 6, characterName: sheet.characterName, mode: "normal" });
+  assertCleanMacro(concRoll.macro, "concentration bladesong");
+  assert.ok(concRoll.macro.startsWith("&{template:default} {{name=Sassette}} {{Constitution Save (+6)={[["));
+
+  const initRoll = rollD20Check({ title: "Initiative (+4)", bonus: 4, characterName: sheet.characterName, mode: "normal", includeTracker: true });
+  assertCleanMacro(initRoll.macro, "initiative tracker");
+  assert.ok(initRoll.macro.includes("&{tracker}]]"), "Initiative with tracker must append &{tracker}");
+
+  // Roll every synced spell (2025 core, upgraded Poison Spray, True Strike 2025, Fireball save, Shield utility, Booming Blade, Shadow Blade, Absorb Elements, Silvery Barbs)
+  for (const sp of sheet.spells) {
+    const r = rollSheetSpell({
+      spell: sp,
+      stats,
+      primaryWeapon: rapier,
+      characterName: sheet.characterName,
+      mode: "normal",
+      slotLevel: sp.level > 0 ? sp.level : 0,
+      bladesongActive: true,
+    });
+    assertCleanMacro(r.macro, `sheet spell ${sp.name}`);
+    if (sp.name === "Booming Blade") {
+      assert.ok(r.macro.includes("{{Booming Move Damage="), "Booming Blade must include move damage row");
+      assert.ok(r.macro.includes("{{Thunder Damage="), "Level 5 Booming Blade must include 1d8 Thunder on-hit row");
+    }
+    if (sp.name === "True Strike") {
+      assert.ok(r.macro.includes("{{Radiant Damage="), "2025 True Strike must deal Radiant damage");
+    }
+    if (sp.name === "Fireball") {
+      assert.ok(r.macro.includes("{{Save=Dexterity DC 15}}"), "Fireball must show Dexterity DC 15");
+      assert.ok(r.macro.includes("{{Fire Damage="), "Fireball must roll Fire Damage");
+    }
+  }
+
+  // Roll every synced feature
+  for (const feat of sheet.features) {
+    const rf = rollSheetFeature({ feature: feat, characterName: sheet.characterName });
+    assertCleanMacro(rf.macro, `feature ${feat.name}`);
+    if (feat.name === "Second Wind") {
+      assert.ok(rf.macro.includes("{{Roll=[["), "Feature with diceFormula must roll best-of-3 dice");
+    }
+  }
+
+  // Verify default sheet builds cleanly
+  const defSheet = buildDefaultSheet({ level: 4, intScore: 18 });
+  assert.equal(defSheet.spells.length, 3);
+  assert.equal(defSheet.skills.length, 18);
+
+  console.log("[PASS] 2025 ruleset normalizer, DDB non-2025 exception preservation, Bladesong 2025, and full-sheet Roll20 macros verified.");
+}
+
+// 5. All-Class, Subclass & Multiclass Compatibility Suite (REROLL for beyond20 v0.5.0-beta)
+{
+  // 5a. Warlock (The Fiend / Pact of the Blade + Agonizing Blast, CHA 20)
+  const warlockSheet = normalizeSyncedSheet({
+    characterName: "Malakor",
+    classes: [{ name: "Warlock", subclass: "The Fiend", level: 5, spellcastingAbility: "CHA" }],
+    level: 5,
+    pb: 3,
+    abilities: [
+      { abbr: "STR", score: 12, mod: 1 },
+      { abbr: "DEX", score: 14, mod: 2 },
+      { abbr: "CON", score: 14, mod: 2 },
+      { abbr: "INT", score: 10, mod: 0 },
+      { abbr: "WIS", score: 10, mod: 0 },
+      { abbr: "CHA", score: 20, mod: 5 },
+    ],
+    weapons: [
+      { name: "Longsword", attackType: "Melee Weapon", range: "5ft.", toHit: 4, damageFormula: "1d8 + 1", damageType: "Slashing", abilityMod: 1 },
+    ],
+    spells: [
+      { name: "Eldritch Blast", level: 0, school: "Evocation", range: "120ft.", requiresAttackRoll: true, damageFormula: "1d10", damageType: "Force", castingAbility: "CHA" },
+      { name: "Hex", level: 1, school: "Enchantment", range: "90ft.", castingAbility: "CHA" },
+    ],
+    features: [
+      { name: "Pact of the Blade", source: "Warlock" },
+      { name: "Agonizing Blast", source: "Warlock" },
+    ],
+  });
+  assert.equal(warlockSheet.spellcastingAbility, "CHA");
+  assert.equal(warlockSheet.capabilities.hasPactBlade, true);
+  assert.equal(warlockSheet.capabilities.hasAgonizingBlast, true);
+  assert.equal(warlockSheet.capabilities.hasHex, true);
+  assert.equal(warlockSheet.capabilities.hasChromaticOrb, false);
+
+  const warlockStats = computeCharacterStats({
+    level: 5,
+    spellAbility: "CHA",
+    spellScore: 20,
+    abilities: warlockSheet.abilities,
+  });
+  assert.equal(warlockStats.spellAttackBonus, 8);
+  assert.equal(warlockStats.spellSaveDC, 16);
+
+  const ebSpell = warlockSheet.spells.find((s) => s.name === "Eldritch Blast");
+  assert.equal(ebSpell.addSpellMod, true, "Agonizing Blast must auto-enable addSpellMod on Eldritch Blast");
+  const ebRoll = rollSheetSpell({
+    spell: ebSpell,
+    stats: warlockStats,
+    abilities: warlockSheet.abilities,
+    characterName: warlockSheet.characterName,
+    mode: "crit1",
+    hexActive: true,
+  });
+  assertCleanMacro(ebRoll.macro, "warlock eldritch blast + hex crit");
+  assert.equal(ebRoll.damageDice.length, 1, "Eldritch Blast must roll 1d10 per beam (not 2d10)");
+  assert.ok(ebRoll.macro.includes("[1d10 + 5]"), `Agonizing Blast must add +5 CHA: ${ebRoll.macro}`);
+  assert.ok(ebRoll.macro.includes("{{Force Critical Damage="), "EB crit must include Force Critical Damage");
+  assert.ok(ebRoll.macro.includes("{{Hex=[["), "Active Hex must append Hex row");
+  assert.ok(ebRoll.macro.includes("{{Hex Critical Damage=[["), "Active Hex crit must append Hex Critical Damage");
+
+  const pactSword = rollWeaponAttack({
+    weapon: warlockSheet.weapons[0],
+    stats: warlockStats,
+    abilities: warlockSheet.abilities,
+    characterName: warlockSheet.characterName,
+    mode: "normal",
+    pactBladeActive: true,
+  });
+  assertCleanMacro(pactSword.macro, "warlock pact blade");
+  assert.equal(pactSword.attack.attackBonus, 8, "Pact Blade must upgrade Longsword from STR (+4) to CHA (+8)");
+  assert.ok(pactSword.macro.includes("[1d8 + 5]"), `Pact Blade must add +4 delta to damage (+1 -> +5): ${pactSword.macro}`);
+
+  // 5b. Multiclass Cleric (Life) 3 / Paladin (Devotion) 6 (per-spell WIS vs CHA)
+  const multiSheet = normalizeSyncedSheet({
+    characterName: "Aurelia",
+    classes: [
+      { name: "Cleric", subclass: "Life Domain", level: 3, spellcastingAbility: "WIS" },
+      { name: "Paladin", subclass: "Oath of Devotion", level: 6, spellcastingAbility: "CHA" },
+    ],
+    level: 9,
+    pb: 4,
+    abilities: [
+      { abbr: "STR", score: 16, mod: 3 },
+      { abbr: "DEX", score: 10, mod: 0 },
+      { abbr: "CON", score: 14, mod: 2 },
+      { abbr: "INT", score: 10, mod: 0 },
+      { abbr: "WIS", score: 18, mod: 4 },
+      { abbr: "CHA", score: 16, mod: 3 },
+    ],
+    spells: [
+      { name: "Inflict Wounds (Legacy)", level: 1, school: "Necromancy", requiresAttackRoll: true, damageFormula: "3d10", damageType: "Necrotic", isLegacy: true, castingAbility: "WIS" },
+      { name: "Cure Wounds", level: 1, school: "Abjuration", isHealing: true, damageFormula: "2d8", castingAbility: "WIS" },
+      { name: "Divine Smite", level: 1, school: "Evocation", castingAbility: "CHA" },
+    ],
+    features: [{ name: "Aura of Protection", source: "Paladin" }],
+  });
+  assert.equal(multiSheet.spellcastingAbility, "CHA", "Higher-level caster class (Paladin 6 > Cleric 3) should be primary CHA");
+  const multiStats = computeCharacterStats({
+    level: 9,
+    spellAbility: "CHA",
+    spellScore: 16,
+    abilities: multiSheet.abilities,
+  });
+
+  const inflict = multiSheet.spells.find((s) => s.name === "Inflict Wounds");
+  assert.equal(inflict.rollKind, "save", "2025 Inflict Wounds must upgrade to Constitution Save");
+  assert.equal(inflict.castingAbility, "WIS");
+  const inflictRoll = rollSheetSpell({
+    spell: inflict,
+    stats: multiStats,
+    abilities: multiSheet.abilities,
+    characterName: multiSheet.characterName,
+  });
+  assertCleanMacro(inflictRoll.macro, "cleric 2025 inflict wounds");
+  assert.ok(inflictRoll.macro.includes("{{Save=Constitution DC 16}}"), `WIS Cleric spell must use WIS DC 16 (not CHA DC 15): ${inflictRoll.macro}`);
+
+  const cure = multiSheet.spells.find((s) => s.name === "Cure Wounds");
+  const cureRoll = rollSheetSpell({
+    spell: cure,
+    stats: multiStats,
+    abilities: multiSheet.abilities,
+    characterName: multiSheet.characterName,
+  });
+  assertCleanMacro(cureRoll.macro, "cleric cure wounds");
+  assert.ok(cureRoll.macro.includes("[2d8 + 4]"), `WIS Cure Wounds must add +4 WIS mod: ${cureRoll.macro}`);
+
+  const smite = multiSheet.spells.find((s) => s.name === "Divine Smite");
+  const smiteRoll = rollSheetSpell({
+    spell: smite,
+    stats: multiStats,
+    abilities: multiSheet.abilities,
+    characterName: multiSheet.characterName,
+    slotLevel: 2,
+  });
+  assertCleanMacro(smiteRoll.macro, "paladin divine smite L2");
+  assert.ok(smiteRoll.macro.includes("{{Radiant Damage=[[") && smiteRoll.macro.includes("[3d8]"), `Upcast L2 Divine Smite must roll 3d8 Radiant: ${smiteRoll.macro}`);
+
+  // 5c. Pure Martials (0 spells — MUST stay 0 spells, NOT inject Wizard cantrips!)
+  // Champion Fighter (crit on 19-20) + Save-based Breath Weapon + Second Wind auto-dice
+  const fighterSheet = normalizeSyncedSheet({
+    characterName: "Garrick",
+    classes: [{ name: "Fighter", subclass: "Champion", level: 6 }],
+    level: 6,
+    pb: 3,
+    abilities: [
+      { abbr: "STR", score: 18, mod: 4 },
+      { abbr: "DEX", score: 14, mod: 2 },
+      { abbr: "CON", score: 16, mod: 3 },
+      { abbr: "INT", score: 10, mod: 0 },
+      { abbr: "WIS", score: 12, mod: 1 },
+      { abbr: "CHA", score: 10, mod: 0 },
+    ],
+    weapons: [
+      { name: "Greatsword", attackType: "Melee Weapon", range: "5ft.", toHit: 7, damageFormula: "2d6 + 4", damageType: "Slashing", abilityMod: 4, twoHanded: true },
+      { name: "Breath Weapon", range: "15ft. Cone", isSaveAction: true, saveAbility: "Dexterity", saveDC: 14, damageFormula: "2d6", damageType: "Fire" },
+    ],
+    spells: [],
+    features: [
+      { name: "Improved Critical", source: "Fighter" },
+      { name: "Second Wind", source: "Fighter" },
+    ],
+  });
+  assert.equal(fighterSheet.spells.length, 0, "Pure Fighter must have 0 spells");
+  assert.equal(fighterSheet.capabilities.hasSpellcasting, false);
+  assert.equal(fighterSheet.capabilities.critThreshold, 19);
+  const secondWind = fighterSheet.features.find((f) => f.name === "Second Wind");
+  assert.equal(secondWind.diceFormula, "1d10 + 6", "Second Wind must auto-populate 1d10 + fighterLevel");
+
+  // Deterministic RNG returning 0.92 -> randInt(1,20) = 19 -> MUST CRIT at threshold 19!
+  const rng19 = () => 0.92;
+  const champRoll = rollWeaponAttack({
+    weapon: fighterSheet.weapons[0],
+    stats: computeCharacterStats({ level: 6, critThreshold: 19 }),
+    abilities: fighterSheet.abilities,
+    characterName: fighterSheet.characterName,
+    mode: "normal",
+    critThreshold: 19,
+    rng: rng19,
+  });
+  assertCleanMacro(champRoll.macro, "champion fighter crit on 19");
+  assert.equal(champRoll.attack.winningDie, 19);
+  assert.equal(champRoll.isCrit, true, "Champion Fighter must crit on a rolled 19");
+  assert.ok(champRoll.macro.includes("{{Slashing Critical Damage="), "Rolled 19 crit must emit Slashing Critical Damage");
+
+  const breathRoll = rollWeaponAttack({
+    weapon: fighterSheet.weapons[1],
+    stats: computeCharacterStats({ level: 6 }),
+    abilities: fighterSheet.abilities,
+    characterName: fighterSheet.characterName,
+  });
+  assertCleanMacro(breathRoll.macro, "dragonborn breath weapon save action");
+  assert.equal(breathRoll.isSaveOnly, true);
+  assert.ok(breathRoll.macro.includes("{{name=Breath Weapon (Garrick)}}") && breathRoll.macro.includes("{{Save=Dexterity DC 14}}"));
+
+  // Assassin Rogue (Lvl 5 -> 3d6 Sneak Attack on Finesse/Ranged only)
+  const rogueSheet = normalizeSyncedSheet({
+    characterName: "Vex",
+    classes: [{ name: "Rogue", subclass: "Assassin", level: 5 }],
+    level: 5,
+    pb: 3,
+    abilities: [
+      { abbr: "STR", score: 10, mod: 0 },
+      { abbr: "DEX", score: 18, mod: 4 },
+      { abbr: "CON", score: 12, mod: 1 },
+      { abbr: "INT", score: 14, mod: 2 },
+      { abbr: "WIS", score: 12, mod: 1 },
+      { abbr: "CHA", score: 14, mod: 2 },
+    ],
+    weapons: [
+      { name: "Rapier", attackType: "Melee Weapon", range: "5ft.", toHit: 7, damageFormula: "1d8 + 4", damageType: "Piercing", abilityMod: 4, finesse: true },
+      { name: "Club", attackType: "Melee Weapon", range: "5ft.", toHit: 3, damageFormula: "1d4", damageType: "Bludgeoning", abilityMod: 0, finesse: false },
+    ],
+    spells: [],
+    features: [{ name: "Sneak Attack", source: "Rogue" }],
+  });
+  assert.equal(rogueSheet.spells.length, 0);
+  assert.equal(rogueSheet.capabilities.sneakAttackDice, 3);
+  const rogueCrit = rollWeaponAttack({
+    weapon: rogueSheet.weapons[0],
+    stats: computeCharacterStats({ level: 5 }),
+    abilities: rogueSheet.abilities,
+    characterName: rogueSheet.characterName,
+    mode: "crit1",
+    sneakAttackDice: 3,
+  });
+  assertCleanMacro(rogueCrit.macro, "rogue rapier sneak attack crit");
+  assert.ok(rogueCrit.macro.includes("{{Sneak Attack=[[") && rogueCrit.macro.includes("[3d6]"));
+  assert.ok(rogueCrit.macro.includes("{{Sneak Attack Critical Damage=[["));
+  const rogueClub = rollWeaponAttack({
+    weapon: rogueSheet.weapons[1],
+    stats: computeCharacterStats({ level: 5 }),
+    abilities: rogueSheet.abilities,
+    characterName: rogueSheet.characterName,
+    mode: "normal",
+    sneakAttackDice: 3,
+  });
+  assert.ok(!rogueClub.macro.includes("Sneak Attack"), "Non-finesse melee Club must not get Sneak Attack");
+
+  // Berserker Barbarian (Lvl 5 -> +2 Rage on melee only)
+  const barbSheet = normalizeSyncedSheet({
+    characterName: "Korg",
+    classes: [{ name: "Barbarian", subclass: "Path of the Berserker", level: 5 }],
+    level: 5,
+    pb: 3,
+    abilities: [
+      { abbr: "STR", score: 18, mod: 4 },
+      { abbr: "DEX", score: 14, mod: 2 },
+      { abbr: "CON", score: 16, mod: 3 },
+      { abbr: "INT", score: 8, mod: -1 },
+      { abbr: "WIS", score: 10, mod: 0 },
+      { abbr: "CHA", score: 10, mod: 0 },
+    ],
+    weapons: [
+      { name: "Greataxe", attackType: "Melee Weapon", range: "5ft.", toHit: 7, damageFormula: "1d12 + 4", damageType: "Slashing", abilityMod: 4, twoHanded: true },
+      { name: "Longbow", attackType: "Ranged Weapon", range: "150ft./600ft.", toHit: 5, damageFormula: "1d8 + 2", damageType: "Piercing", abilityMod: 2, twoHanded: true },
+    ],
+    spells: [],
+    features: [{ name: "Rage", source: "Barbarian" }],
+  });
+  assert.equal(barbSheet.spells.length, 0);
+  assert.equal(barbSheet.capabilities.rageDamage, 2);
+  const barbAxe = rollWeaponAttack({
+    weapon: barbSheet.weapons[0],
+    stats: computeCharacterStats({ level: 5 }),
+    abilities: barbSheet.abilities,
+    characterName: barbSheet.characterName,
+    rageBonus: 2,
+  });
+  assertCleanMacro(barbAxe.macro, "barbarian greataxe rage");
+  assert.ok(barbAxe.macro.includes("[1d12 + 6]"), `Rage +2 must boost 1d12+4 to 1d12+6: ${barbAxe.macro}`);
+  const barbBow = rollWeaponAttack({
+    weapon: barbSheet.weapons[1],
+    stats: computeCharacterStats({ level: 5 }),
+    abilities: barbSheet.abilities,
+    characterName: barbSheet.characterName,
+    rageBonus: 2,
+  });
+  assert.ok(barbBow.macro.includes("[1d8 + 2]"), `Rage must NOT apply to ranged Longbow: ${barbBow.macro}`);
+
+  // Monk (Warrior of the Open Hand 5 -> Martial Arts 1d8 + DEX Unarmed Strike)
+  const monkSheet = normalizeSyncedSheet({
+    characterName: "Lin",
+    classes: [{ name: "Monk", subclass: "Warrior of the Open Hand", level: 5 }],
+    level: 5,
+    pb: 3,
+    abilities: [
+      { abbr: "STR", score: 10, mod: 0 },
+      { abbr: "DEX", score: 18, mod: 4 },
+      { abbr: "CON", score: 14, mod: 2 },
+      { abbr: "INT", score: 10, mod: 0 },
+      { abbr: "WIS", score: 16, mod: 3 },
+      { abbr: "CHA", score: 10, mod: 0 },
+    ],
+    weapons: [],
+    spells: [],
+    features: [{ name: "Martial Arts", source: "Monk" }],
+  });
+  assert.equal(monkSheet.spells.length, 0);
+  assert.equal(monkSheet.capabilities.martialArtsDie, 8);
+  const unarmed = monkSheet.weapons.find((w) => w.name === "Unarmed Strike");
+  assert.ok(unarmed, "Monk must auto-generate Martial Arts Unarmed Strike");
+  assert.equal(unarmed.toHit, 7);
+  assert.equal(unarmed.damageFormula, "1d8 + 4");
+
+  // 5d. Bard (2025 Vicious Mockery 1d6, Mass Healing Word 2d4+CHA, Bardic Inspiration 1d8), Sorcerer (+1 DC), Ranger (Hunter's Mark), Artificer (INT Weapon)
+  const bardSheet = normalizeSyncedSheet({
+    characterName: "Lyra",
+    classes: [{ name: "Bard", subclass: "College of Lore", level: 5, spellcastingAbility: "CHA" }],
+    level: 5,
+    pb: 3,
+    abilities: [
+      { abbr: "STR", score: 8, mod: -1 },
+      { abbr: "DEX", score: 14, mod: 2 },
+      { abbr: "CON", score: 12, mod: 1 },
+      { abbr: "INT", score: 12, mod: 1 },
+      { abbr: "WIS", score: 10, mod: 0 },
+      { abbr: "CHA", score: 18, mod: 4 },
+    ],
+    spells: [
+      { name: "Vicious Mockery (Legacy)", level: 0, school: "Enchantment", requiresSavingThrow: true, saveAbility: "Wisdom", damageFormula: "1d4", damageType: "Psychic", isLegacy: true },
+      { name: "Mass Healing Word", level: 3, school: "Abjuration", isHealing: true, damageFormula: "1d4", isLegacy: true },
+    ],
+    features: [{ name: "Bardic Inspiration", source: "Bard" }],
+  });
+  const bardStats = computeCharacterStats({ level: 5, spellAbility: "CHA", spellScore: 18, abilities: bardSheet.abilities });
+  const vmRoll = rollSheetSpell({
+    spell: bardSheet.spells.find((s) => s.name === "Vicious Mockery"),
+    stats: bardStats,
+    abilities: bardSheet.abilities,
+    characterName: bardSheet.characterName,
+  });
+  assertCleanMacro(vmRoll.macro, "bard 2025 vicious mockery");
+  assert.ok(vmRoll.macro.includes("[2d6]") && vmRoll.macro.includes("{{Save=Wisdom DC 15}}"), `2025 Lvl 5 Vicious Mockery must be 2d6 Psychic DC 15: ${vmRoll.macro}`);
+  const mhwRoll = rollSheetSpell({
+    spell: bardSheet.spells.find((s) => s.name === "Mass Healing Word"),
+    stats: bardStats,
+    abilities: bardSheet.abilities,
+    characterName: bardSheet.characterName,
+  });
+  assertCleanMacro(mhwRoll.macro, "bard 2025 mass healing word");
+  assert.ok(mhwRoll.macro.includes("[2d4 + 4]"), `2025 Mass Healing Word must be 2d4 + 4 CHA: ${mhwRoll.macro}`);
+  assert.equal(bardSheet.features.find((f) => f.name === "Bardic Inspiration").diceFormula, "1d8");
+
+  // Sorcerer Innate Sorcery (+1 DC)
+  const sorcStats = computeCharacterStats({ level: 5, spellAbility: "CHA", spellScore: 18 });
+  const sorcFireball = rollSheetSpell({
+    spell: { name: "Fireball", level: 3, school: "Evocation", range: "150ft.", rollKind: "save", saveAbility: "Dexterity", damageFormula: "8d6", damageType: "Fire" },
+    stats: sorcStats,
+    characterName: "Pyra",
+    innateSorceryActive: true,
+  });
+  assertCleanMacro(sorcFireball.macro, "sorcerer innate sorcery fireball");
+  assert.ok(sorcFireball.macro.includes("{{Save=Dexterity DC 16}}"), `Innate Sorcery must raise DC 15 -> 16: ${sorcFireball.macro}`);
+
+  // Ranger Hunter's Mark +1d6
+  const rangerBow = rollWeaponAttack({
+    weapon: { name: "Longbow", attackType: "Ranged Weapon", range: "150ft./600ft.", toHit: 7, damageFormula: "1d8 + 4", damageType: "Piercing", abilityMod: 4 },
+    stats: computeCharacterStats({ level: 5, spellAbility: "WIS", spellScore: 16 }),
+    characterName: "Sylvan",
+    mode: "crit1",
+    huntersMarkActive: true,
+  });
+  assertCleanMacro(rangerBow.macro, "ranger hunters mark crit");
+  assert.ok(rangerBow.macro.includes("{{Hunter's Mark=[[") && rangerBow.macro.includes("{{Hunter's Mark Critical Damage=[["));
+
+  // Artificer Battle Smith INT weapon
+  const artSheet = normalizeSyncedSheet({
+    characterName: "Tinker",
+    classes: [{ name: "Artificer", subclass: "Battle Smith", level: 5, spellcastingAbility: "INT" }],
+    level: 5,
+    pb: 3,
+    abilities: [
+      { abbr: "STR", score: 10, mod: 0 },
+      { abbr: "DEX", score: 14, mod: 2 },
+      { abbr: "CON", score: 14, mod: 2 },
+      { abbr: "INT", score: 18, mod: 4 },
+      { abbr: "WIS", score: 12, mod: 1 },
+      { abbr: "CHA", score: 10, mod: 0 },
+    ],
+    weapons: [{ name: "Warhammer", attackType: "Melee Weapon", range: "5ft.", toHit: 3, damageFormula: "1d8", damageType: "Bludgeoning", abilityMod: 0 }],
+    spells: [{ name: "Fire Bolt", level: 0, school: "Evocation", range: "120ft.", requiresAttackRoll: true, damageFormula: "1d10", damageType: "Fire" }],
+    features: [{ name: "Battle Ready", source: "Artificer" }],
+  });
+  assert.equal(artSheet.capabilities.hasArtificerIntWeapon, true);
+  const artHammer = rollWeaponAttack({
+    weapon: artSheet.weapons[0],
+    stats: computeCharacterStats({ level: 5, spellAbility: "INT", spellScore: 18, abilities: artSheet.abilities }),
+    abilities: artSheet.abilities,
+    characterName: artSheet.characterName,
+    artificerIntActive: true,
+  });
+  assertCleanMacro(artHammer.macro, "artificer battle smith int weapon");
+  assert.equal(artHammer.attack.attackBonus, 7, "Battle Smith INT Weapon must upgrade Warhammer from +3 to +7");
+  assert.ok(artHammer.macro.includes("[1d8 + 4]"));
+
+  console.log("[PASS] All-class compatibility verified: Warlock, Multiclass Cleric/Paladin, Champion Fighter, Assassin Rogue, Berserker Barbarian, Open Hand Monk, Bard, Sorcerer, Ranger, Artificer.");
+}
+
+// 6. Live Beyond20 Roll Interceptor (`transformBeyond20Macro`) — Attacks, Versatile, Totals, Crits, Chromatic Orb, Checks/Initiative
+{
+  const extractRowTotal = (macro, key) => {
+    const parsed = parseDefaultTemplateMacro(macro);
+    const f = parsed?.fields.find((x) => x.key === key);
+    if (!f) return null;
+    const m = f.value.match(/\[\[\s*(-?\d+)/);
+    return m ? parseInt(m[1], 10) : null;
+  };
+
+  // 6a. Intercept Saer Zanshin's Beyond20 Dragonlance (Lance) macro (Roll Twice, 3 damages + Totals)
+  const b20Dragonlance =
+    "&{template:default} {{name=Saer Zanshin}} {{Dragonlance (Lance)={[[ 21 [1d20 + 16] = (5) + 16]]} | {[[ 34 + 1d0cs>0cf>1 [1d20 + 16] = (18) + 16]]}}} {{Piercing Damage=[[ 12 [1d12 + 7] = (5) + 7]]}} {{Force (When You Hit A Dragon With This Weapon) Damage=[[ 12 [3d6] = (4 + 3 + 5)]]}} {{Radiant Damage=[[ 6 [1d8] = (6)]]}} {{Totals=}} {{Total Damage=[[ 30 [12 + 12 + 6] = 12 + 12 + 6]]}}";
+  const txLance = transformBeyond20Macro(b20Dragonlance, { mode: "normal", critThreshold: 20 });
+  assert.equal(txLance.transformed, true);
+  assertCleanMacro(txLance.macro, "intercepted Dragonlance");
+  assert.ok(txLance.macro.includes("{{Totals=}}"), "Intercepted multi-damage must preserve Totals");
+  const pDmg = extractRowTotal(txLance.macro, "Piercing Damage");
+  const fDmg = extractRowTotal(txLance.macro, "Force (When You Hit A Dragon With This Weapon) Damage");
+  const rDmg = extractRowTotal(txLance.macro, "Radiant Damage");
+  const totDmg = extractRowTotal(txLance.macro, "Total Damage");
+  assert.equal(totDmg, pDmg + fDmg + rDmg, `Total Damage (${totDmg}) must equal ${pDmg}+${fDmg}+${rDmg}`);
+
+  // 6b. Intercept Saer Zanshin's Beyond20 Rao, Holy Avenger macro (Roll Twice, Versatile 1H + 2H + Conditional Radiant + Radiant + Totals)
+  const b20HolyAvenger =
+    "&{template:default} {{name=Saer Zanshin}} {{Rao, Holy Avenger={[[ 27 [1d20 + 16] = (11) + 16]]} | {[[ 30 [1d20 + 16] = (14) + 16]]}}} {{Slashing (1-Hand) Damage=[[ 15 [1d8 + 7] = (8) + 7]]}} {{Slashing (2-Hand) Damage=[[ 15 [1d10 + 7] = (8) + 7]]}} {{Radiant (Against Fiends Or Undead) Damage=[[ 13 [2d10] = (4 + 9)]]}} {{Radiant Damage=[[ 2 [1d8] = (2)]]}} {{Totals=}} {{Total 1-Handed Damage=[[ 30 [15 + 13 + 2] = 15 + 13 + 2]]}} {{Total 2-Handed Damage=[[ 30 [15 + 13 + 2] = 15 + 13 + 2]]}}";
+  const txAvenger = transformBeyond20Macro(b20HolyAvenger, { mode: "normal", critThreshold: 20 });
+  assert.equal(txAvenger.transformed, true);
+  assertCleanMacro(txAvenger.macro, "intercepted Rao, Holy Avenger");
+  const s1h = extractRowTotal(txAvenger.macro, "Slashing (1-Hand) Damage");
+  const s2h = extractRowTotal(txAvenger.macro, "Slashing (2-Hand) Damage");
+  const radFiend = extractRowTotal(txAvenger.macro, "Radiant (Against Fiends Or Undead) Damage");
+  const radBase = extractRowTotal(txAvenger.macro, "Radiant Damage");
+  assert.equal(extractRowTotal(txAvenger.macro, "Total 1-Handed Damage"), s1h + radFiend + radBase);
+  assert.equal(extractRowTotal(txAvenger.macro, "Total 2-Handed Damage"), s2h + radFiend + radBase);
+
+  // 6c. Forcing Crit mode (`crit2`) on a non-crit Beyond20 macro MUST generate Critical Damage & Combined Totals!
+  const txAvengerCrit = transformBeyond20Macro(b20HolyAvenger, { mode: "crit2", critThreshold: 20 });
+  assert.equal(txAvengerCrit.transformed, true);
+  assert.equal(txAvengerCrit.isCrit, true);
+  assertCleanMacro(txAvengerCrit.macro, "intercepted Rao, Holy Avenger crit2");
+  assert.ok(
+    txAvengerCrit.macro.includes("{{Rao, Holy Avenger={[[ 36 [1d20 + 16] = (20) + 16]]} | [["),
+    `Forced crit2 must put {20} first without 1d0: ${txAvengerCrit.macro}`
+  );
+  assert.ok(txAvengerCrit.macro.includes("{{Slashing (1-Hand) Critical Damage=[["));
+  assert.ok(txAvengerCrit.macro.includes("{{Slashing (2-Hand) Critical Damage=[["));
+  assert.ok(txAvengerCrit.macro.includes("{{Radiant (Against Fiends Or Undead) Critical Damage=[["));
+  assert.ok(txAvengerCrit.macro.includes("{{Radiant Critical Damage=[["));
+  assert.ok(txAvengerCrit.macro.includes("{{Total Critical 1-Handed Damage=[["));
+  assert.ok(txAvengerCrit.macro.includes("{{Total Combined 1 Handed=[["));
+  assert.ok(txAvengerCrit.macro.includes("{{Total Combined 2 Handed=[["));
+
+  // 6d. Intercepted Beyond20 Chromatic Orb guarantees 100% matching doubles across 500 casts
+  const b20Orb =
+    "&{template:default} {{name=Sassette}} {{Source=1st Level Evocation}} {{Range=90ft.}} {{Chromatic Orb={[[ 14 [1d20 + 6] = (8) + 6]]} | [[ 11 [1d20 + 6] = (5) + 6]]}} {{Thunder Damage=[[ 11 [3d8] = (2 + 4 + 5)]]}}";
+  for (let i = 0; i < 500; i++) {
+    const txOrb = transformBeyond20Macro(b20Orb, { mode: "normal", sortOrbDice: i % 2 === 0 });
+    assert.equal(txOrb.transformed, true);
+    assertCleanMacro(txOrb.macro, `intercepted Chromatic Orb #${i}`);
+    const parsed = parseDefaultTemplateMacro(txOrb.macro);
+    const dmgField = parsed.fields.find((f) => f.key === "Thunder Damage");
+    const faceMatch = dmgField.value.match(/=\s*\(([^)]+)\)/);
+    assert.ok(faceMatch, `Missing damage faces in ${dmgField.value}`);
+    const faces = faceMatch[1].split("+").map((x) => parseInt(x.trim(), 10));
+    assert.equal(faces.length, 3);
+    assert.ok(new Set(faces).size < faces.length, `Intercepted Chromatic Orb missing doubles: ${dmgField.value}`);
+  }
+
+  // 6e. Intercepted Beyond20 Skills/Saves/Initiative use Best-of-3 d20, support Crit modes, and update &{tracker}
+  const b20Init =
+    "&{template:default} {{name=Saer Zanshin}} {{Initiative (+3)={[[ 10 [1d20 + 3] = (7) + 3]]}}}  [[10 &{tracker}]]";
+  let initDieSum = 0;
+  for (let i = 0; i < 2500; i++) {
+    const txInit = transformBeyond20Macro(b20Init, { mode: "normal" });
+    assert.equal(txInit.transformed, true);
+    assert.equal(txInit.cardKind, "check");
+    assertCleanMacro(txInit.macro, "intercepted Initiative");
+    const dieMatch = txInit.macro.match(/\[1d20 \+ 3\] = \((\d+)\) \+ 3/);
+    assert.ok(dieMatch, `Bad init tooltip: ${txInit.macro}`);
+    const dieVal = parseInt(dieMatch[1], 10);
+    initDieSum += dieVal;
+    assert.ok(
+      txInit.macro.endsWith(`[[${dieVal + 3} &{tracker}]]`),
+      `Initiative &{tracker} must match upgraded total ${dieVal + 3}: ${txInit.macro}`
+    );
+  }
+  const initMean = initDieSum / 2500;
+  assert.ok(
+    Math.abs(initMean - 15.4875) <= 0.4,
+    `Intercepted check/init d20 mean out of bounds for Best-of-3 (expected ~15.49): ${initMean.toFixed(2)}`
+  );
+
+  const txSaveCrit = transformBeyond20Macro(
+    "&{template:default} {{name=Saer Zanshin}} {{Wisdom Save (+11)={[[ 15 [1d20 + 11] = (4) + 11]]}}}",
+    { mode: "crit1" }
+  );
+  assertCleanMacro(txSaveCrit.macro, "intercepted Wisdom Save crit1");
+  assert.ok(txSaveCrit.macro.includes("{{Wisdom Save (+11)={[[ 31 [1d20 + 11] = (20) + 11]]}}}"));
+
+  console.log("[PASS] Live Beyond20 macro interceptor verified (Dragonlance, Rao Holy Avenger Versatile+Totals, Forced Crits, 500x Chromatic Orb doubles, Best-of-3 Saves/Initiative + &{tracker}).");
+}
+
+// 7. Multi-Damage, Custom-Named, Versatile & Paladin Radiant Strikes Weapon Sync (`Saer Zanshin` parity)
+{
+  const paladinSheet = normalizeSyncedSheet({
+    characterName: "Saer Zanshin",
+    classes: [{ name: "Paladin", subclass: "Oath of Devotion", level: 15, spellcastingAbility: "CHA" }],
+    level: 15,
+    pb: 5,
+    abilities: [
+      { abbr: "STR", score: 25, mod: 7 },
+      { abbr: "DEX", score: 12, mod: 1 },
+      { abbr: "CON", score: 18, mod: 4 },
+      { abbr: "INT", score: 10, mod: 0 },
+      { abbr: "WIS", score: 14, mod: 2 },
+      { abbr: "CHA", score: 20, mod: 5 },
+    ],
+    weapons: [
+      {
+        name: "Rao, Holy Avenger",
+        attackType: "Melee Weapon",
+        range: "5ft.",
+        toHit: 15,
+        damageFormula: "1d8 + 10",
+        versatileDamageFormula: "1d10 + 10",
+        damageType: "Slashing",
+        extraDamages: [
+          { formula: "2d10", type: "Radiant (Against Fiends Or Undead)" },
+        ],
+        abilityMod: 7,
+      },
+      {
+        name: "Dragonlance (Lance)",
+        attackType: "Melee Weapon",
+        range: "10ft.",
+        toHit: 15,
+        damageFormula: "1d12 + 10",
+        damageType: "Piercing",
+        extraDamages: [
+          { formula: "3d6", type: "Force (When You Hit A Dragon With This Weapon)" },
+        ],
+        abilityMod: 7,
+      },
+    ],
+    spells: [],
+    features: [{ name: "Radiant Strikes", source: "Paladin" }],
+  });
+
+  assert.equal(paladinSheet.capabilities.hasRadiantStrikes, true);
+  const rao = paladinSheet.weapons.find((w) => w.name === "Rao, Holy Avenger");
+  const lance = paladinSheet.weapons.find((w) => w.name === "Dragonlance (Lance)");
+  assert.ok(rao && lance, "Both custom/magic weapons must be present");
+  assert.equal(rao.versatileDamageFormula, "1d10 + 10");
+  assert.ok(
+    rao.extraDamages.some((ed) => ed.type === "Radiant" && ed.formula === "1d8"),
+    "Level 15 Paladin must auto-append 1d8 Radiant Strikes to melee weapons"
+  );
+
+  const palStats = computeCharacterStats({ level: 15, spellAbility: "CHA", spellScore: 20, abilities: paladinSheet.abilities });
+  const raoRoll = rollWeaponAttack({ weapon: rao, stats: palStats, abilities: paladinSheet.abilities, characterName: "Saer Zanshin", mode: "roll_twice" });
+  assertCleanMacro(raoRoll.macro, "Saer Zanshin Rao Holy Avenger");
+  assert.ok(raoRoll.macro.includes("{{Rao, Holy Avenger={[["));
+  assert.ok(raoRoll.macro.includes("{{Slashing (1-Hand) Damage=[["));
+  assert.ok(raoRoll.macro.includes("{{Slashing (2-Hand) Damage=[["));
+  assert.ok(raoRoll.macro.includes("{{Radiant (Against Fiends Or Undead) Damage=[["));
+  assert.ok(raoRoll.macro.includes("{{Radiant Damage=[["));
+  assert.ok(raoRoll.macro.includes("{{Totals=}}"));
+  assert.ok(raoRoll.macro.includes("{{Total 1-Handed Damage=[["));
+  assert.ok(raoRoll.macro.includes("{{Total 2-Handed Damage=[["));
+
+  const lanceRoll = rollWeaponAttack({ weapon: lance, stats: palStats, abilities: paladinSheet.abilities, characterName: "Saer Zanshin", mode: "crit1" });
+  assertCleanMacro(lanceRoll.macro, "Saer Zanshin Dragonlance crit1");
+  assert.ok(lanceRoll.macro.includes("{{Piercing Damage=[["));
+  assert.ok(lanceRoll.macro.includes("{{Force (When You Hit A Dragon With This Weapon) Damage=[["));
+  assert.ok(lanceRoll.macro.includes("{{Radiant Damage=[["));
+  assert.ok(lanceRoll.macro.includes("{{Piercing Critical Damage=[["));
+  assert.ok(lanceRoll.macro.includes("{{Force (When You Hit A Dragon With This Weapon) Critical Damage=[["));
+  assert.ok(lanceRoll.macro.includes("{{Radiant Critical Damage=[["));
+  assert.ok(lanceRoll.macro.includes("{{Total Damage=[["));
+  assert.ok(lanceRoll.macro.includes("{{Total Critical Damage=[["));
+  assert.ok(lanceRoll.macro.includes("{{Total Combined=[["));
+
+  // Duplicate damage key safety: two identical Radiant Damage rows must suffix (2) instead of overwriting
+  const dupRoll = rollWeaponAttack({
+    weapon: {
+      name: "Sunblade",
+      attackType: "Melee Weapon",
+      range: "5ft.",
+      toHit: 12,
+      damageFormula: "1d8 + 7",
+      damageType: "Radiant",
+      extraDamages: [{ formula: "1d8", type: "Radiant" }],
+      abilityMod: 5,
+    },
+    stats: palStats,
+    characterName: "Saer Zanshin",
+    mode: "normal",
+  });
+  assertCleanMacro(dupRoll.macro, "duplicate damage key suffixing");
+  assert.ok(dupRoll.macro.includes("{{Radiant Damage=[[") && dupRoll.macro.includes("{{Radiant Damage (2)=[["), `Duplicate key must suffix (2): ${dupRoll.macro}`);
+
+  console.log("[PASS] Multi-damage, custom-named, Versatile 1H/2H, Paladin Radiant Strikes, Totals, and duplicate-key (2) parity verified.");
+}
+
+console.log("ALL TESTS PASSED");

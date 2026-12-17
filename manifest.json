@@ -1,0 +1,71 @@
+{
+  "manifest_version": 3,
+  "name": "REROLL for beyond20",
+  "version": "0.6.0",
+  "version_name": "0.6.0-beta",
+  "description": "Universal 2024/2025 D&D Beyond & Beyond20 dice roller for Roll20 — compatible with all classes, subclasses, and live Beyond20 roll interception.",
+  "permissions": [
+    "storage",
+    "tabs",
+    "sidePanel"
+  ],
+  "host_permissions": [
+    "*://app.roll20.net/*",
+    "*://*.dndbeyond.com/*"
+  ],
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "src/panel.html",
+    "default_title": "REROLL for beyond20",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "src/panel.html"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://app.roll20.net/editor*"
+      ],
+      "js": [
+        "src/roll20-content.js"
+      ],
+      "all_frames": true
+    },
+    {
+      "matches": [
+        "*://*.dndbeyond.com/characters/*"
+      ],
+      "js": [
+        "src/ddb-content.js"
+      ]
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "src/panel.html",
+        "src/panel.css",
+        "src/panel.js",
+        "src/dice-engine.mjs",
+        "src/rules-2025.mjs"
+      ],
+      "matches": [
+        "*://*.dndbeyond.com/*",
+        "*://app.roll20.net/*"
+      ]
+    }
+  ]
+}

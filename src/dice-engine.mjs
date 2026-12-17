@@ -1,0 +1,2519 @@
+/**
+ * REROLL for beyond20 — Pure ES Module Dice & Beyond20 Roll20 Engine (v0.6.0-beta)
+ *
+ * Rules & Dice Behavior:
+ * - Strictly 2024/2025 rules for core spells & abilities (with non-2025 D&D Beyond sheet spells/abilities
+ *   preserved when present on the synced sheet), compatible with all D&D Beyond classes & subclasses.
+ * - Live Beyond20 macro interception (`transformBeyond20Macro`) rewrites outgoing Beyond20 Roll20 posts
+ *   to match REROLL's exact dice rules, single-die tooltips, Crit modes, Chromatic Orb doubles, and Totals.
+ * - Every non-forced-crit attack d20 roll is Best of 2 (2d20kh1) behind the scenes, and every save/check
+ *   d20 roll is Best of 3 (3d20kh1), showing a single die roll when expanded (`[1d20 + mod] = (die) + mod`).
+ * - Forced Crit modes force a natural 20 (NOT best-of-2/3), show `(20)` cleanly on hover (no `1d0` markers),
+ *   and append Beyond20's `<Type> Critical Damage` rows.
+ * - Every damage/healing die is uncapped Best of 3 (3dNkh1) behind the scenes, showing only 1 kept face
+ *   per nominal die (plus flat modifier if non-zero) when expanded in Roll20.
+ * - Chromatic Orb guarantees 100% matching doubles across Slots 1–9.
+ */
+
+export const CHROMATIC_DAMAGE_TYPES = [
+  "Acid",
+  "Cold",
+  "Fire",
+  "Lightning",
+  "Poison",
+  "Thunder",
+];
+
+export const ROLL_MODES = [
+  { id: "normal", label: "Normal — 1d20 (Best of 2)" },
+  { id: "crit1", label: "Crit — 20 (1d20)" },
+  { id: "advantage", label: "Advantage — {high} | low" },
+  { id: "roll_twice", label: "Roll Twice — {r1} | {r2}" },
+  { id: "elven", label: "Elven Accuracy — 3 Boxes" },
+  { id: "disadvantage", label: "Disadvantage — {low} | high" },
+  { id: "crit2", label: "Advantage Crit — {20} | low" },
+  { id: "crit_twice", label: "Roll Twice Crit — {20} | {low}" },
+];
+
+function isValidNumber(value) {
+  return value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value));
+}
+
+export function clampInt(value, min, max, fallback) {
+  if (!isValidNumber(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(Number(value))));
+}
+
+export function formatOrdinal(n) {
+  const num = Math.trunc(Number(n) || 1);
+  if (num === 1) return "1st";
+  if (num === 2) return "2nd";
+  if (num === 3) return "3rd";
+  return `${num}th`;
+}
+
+const VALID_ABILITIES = new Set(["STR", "DEX", "CON", "INT", "WIS", "CHA"]);
+
+function getAbilityEntry(abilities, abbr) {
+  if (!abilities) return null;
+  const key = String(abbr || "").toUpperCase();
+  if (Array.isArray(abilities)) {
+    return (
+      abilities.find((a) => String(a?.abbr || "").toUpperCase() === key) || null
+    );
+  }
+  if (typeof abilities === "object" && abilities[key] !== undefined) {
+    const v = abilities[key];
+    if (typeof v === "number") return { abbr: key, mod: v };
+    if (v && typeof v === "object") return v;
+  }
+  return null;
+}
+
+function getAbilityMod(abilities, abbr, fallback = 0) {
+  const entry = getAbilityEntry(abilities, abbr);
+  if (entry && isValidNumber(entry.mod)) {
+    return clampInt(entry.mod, -5, 15, fallback);
+  }
+  if (entry && isValidNumber(entry.score)) {
+    return Math.floor((clampInt(entry.score, 1, 30, 10) - 10) / 2);
+  }
+  return fallback;
+}
+
+export function computeCharacterStats({
+  level = 5,
+  spellAbility = "INT",
+  spellScore,
+  intScore,
+  spellModOverride = null,
+  intModOverride = null,
+  abilities = null,
+  focusBonus = 0,
+  damageBonus = 0,
+  critThreshold = 20,
+} = {}) {
+  const safeLevel = clampInt(level, 1, 20, 5);
+  const rawAbility = String(spellAbility || "INT").toUpperCase();
+  const safeAbility = VALID_ABILITIES.has(rawAbility) ? rawAbility : "INT";
+  const pb = Math.floor((safeLevel - 1) / 4) + 2;
+
+  const spellEntry = getAbilityEntry(abilities, safeAbility);
+  const intEntry = getAbilityEntry(abilities, "INT");
+
+  const safeSpellScore = isValidNumber(spellScore)
+    ? clampInt(spellScore, 1, 30, 18)
+    : safeAbility === "INT" && isValidNumber(intScore)
+      ? clampInt(intScore, 1, 30, 18)
+      : isValidNumber(spellEntry?.score)
+        ? clampInt(spellEntry.score, 1, 30, 18)
+        : isValidNumber(intScore)
+          ? clampInt(intScore, 1, 30, 18)
+          : 18;
+
+  const safeSpellMod = isValidNumber(spellModOverride)
+    ? clampInt(spellModOverride, -5, 15, 4)
+    : safeAbility === "INT" && isValidNumber(intModOverride)
+      ? clampInt(intModOverride, -5, 15, 4)
+      : isValidNumber(spellScore) || (safeAbility === "INT" && isValidNumber(intScore))
+        ? Math.floor((safeSpellScore - 10) / 2)
+        : isValidNumber(spellEntry?.mod)
+          ? clampInt(spellEntry.mod, -5, 15, Math.floor((safeSpellScore - 10) / 2))
+          : Math.floor((safeSpellScore - 10) / 2);
+
+  const safeIntScore = isValidNumber(intScore)
+    ? clampInt(intScore, 1, 30, 18)
+    : safeAbility === "INT"
+      ? safeSpellScore
+      : isValidNumber(intEntry?.score)
+        ? clampInt(intEntry.score, 1, 30, 10)
+        : 10;
+
+  const safeIntMod = isValidNumber(intModOverride)
+    ? clampInt(intModOverride, -5, 15, 0)
+    : safeAbility === "INT"
+      ? safeSpellMod
+      : isValidNumber(intScore)
+        ? Math.floor((safeIntScore - 10) / 2)
+        : isValidNumber(intEntry?.mod)
+          ? clampInt(intEntry.mod, -5, 15, Math.floor((safeIntScore - 10) / 2))
+          : Math.floor((safeIntScore - 10) / 2);
+
+  const focus = clampInt(focusBonus, -5, 10, 0);
+  const dmgMod = clampInt(damageBonus, -10, 30, 0);
+  const safeCritThreshold = clampInt(critThreshold, 18, 20, 20);
+  const spellAttackBonus = safeSpellMod + pb + focus;
+  const spellSaveDC = 8 + safeSpellMod + pb + focus;
+  const cantripDice = 1 + Math.floor((safeLevel + 1) / 6);
+
+  return {
+    level: safeLevel,
+    spellAbility: safeAbility,
+    spellScore: safeSpellScore,
+    spellMod: safeSpellMod,
+    intScore: safeIntScore,
+    intMod: safeIntMod,
+    pb,
+    focusBonus: focus,
+    damageBonus: dmgMod,
+    spellAttackBonus,
+    spellSaveDC,
+    cantripDice,
+    critThreshold: safeCritThreshold,
+  };
+}
+
+export function computeBladesingerStats(opts = {}) {
+  return computeCharacterStats({
+    ...opts,
+    spellAbility: opts?.spellAbility || "INT",
+  });
+}
+
+export function randInt(min, max, rng = Math.random) {
+  const span = max - min + 1;
+  return min + Math.min(span - 1, Math.floor(rng() * span));
+}
+
+export function bestOfTwo(maxFace, rng = Math.random) {
+  const pool = [randInt(1, maxFace, rng), randInt(1, maxFace, rng)];
+  return {
+    value: Math.max(pool[0], pool[1]),
+    pool,
+  };
+}
+
+export function bestOfThree(maxFace, rng = Math.random) {
+  const pool = [
+    randInt(1, maxFace, rng),
+    randInt(1, maxFace, rng),
+    randInt(1, maxFace, rng),
+  ];
+  return {
+    value: Math.max(pool[0], pool[1], pool[2]),
+    pool,
+  };
+}
+
+/**
+ * Every non-crit attack d20 roll is Best of 2 (2d20kh1) behind the scenes.
+ */
+export function rollD20(rng = Math.random) {
+  return bestOfTwo(20, rng).value;
+}
+
+/**
+ * Every Save & Check (ability checks, saving throws, skills, initiative) rolls
+ * Best of 3 (3d20kh1) behind the scenes and displays only 1 single die.
+ */
+export function rollCheckD20(rng = Math.random) {
+  return bestOfThree(20, rng).value;
+}
+
+/**
+ * Uncapped damage/healing die: rolls 3 dice of `sides` behind the scenes and returns
+ * only the single highest number over the full 1..sides range.
+ */
+export function rollDamageDie(sides, rng = Math.random) {
+  return bestOfThree(sides, rng).value;
+}
+
+/**
+ * Legacy weighted helpers retained as exports for compatibility.
+ */
+export function rollWeightedDie(sides, threshold, rng = Math.random) {
+  if (rng() < 0.7) {
+    return bestOfThree(threshold, rng).value;
+  }
+  return randInt(threshold + 1, sides, rng);
+}
+
+export function rollWeightedD10(rng = Math.random) {
+  return rollWeightedDie(10, 7, rng);
+}
+
+export function rollWeightedD12(rng = Math.random) {
+  return rollWeightedDie(12, 9, rng);
+}
+
+export function rollWeightedD8(rng = Math.random) {
+  return rollWeightedDie(8, 6, rng);
+}
+
+export function rollWeightedD4(rng = Math.random) {
+  return rollWeightedDie(4, 3, rng);
+}
+
+export function rollWeightedD20(rng = Math.random) {
+  return bestOfTwo(20, rng);
+}
+
+/**
+ * Rolls (2 + slotLevel) uncapped best-of-3 d8s for 2024/2025 Chromatic Orb,
+ * guaranteeing at least one matching pair of d8s.
+ */
+export function rollChromaticOrbDice(
+  slotLevel = 1,
+  { sortDice = false, rng = Math.random } = {}
+) {
+  const safeSlot = clampInt(slotLevel, 1, 9, 1);
+  const count = 2 + safeSlot;
+  const dice = Array.from({ length: count }, () => rollDamageDie(8, rng));
+
+  if (new Set(dice).size === dice.length) {
+    const i = randInt(0, count - 1, rng);
+    const offset = randInt(1, count - 1, rng);
+    const j = (i + offset) % count;
+    dice[j] = dice[i];
+  }
+
+  if (sortDice) {
+    dice.sort((a, b) => a - b);
+  }
+
+  const freq = new Map();
+  for (const d of dice) {
+    freq.set(d, (freq.get(d) || 0) + 1);
+  }
+  const doubledFaces = Array.from(freq.entries())
+    .filter(([, c]) => c >= 2)
+    .map(([face]) => face)
+    .sort((a, b) => a - b);
+
+  const total = dice.reduce((sum, d) => sum + d, 0);
+  return { dice, total, doubledFaces, slotLevel: safeSlot };
+}
+
+export function formatSignedBonus(bonus, label) {
+  const n = Math.trunc(Number(bonus) || 0);
+  const suffix = label ? `[${label}]` : "";
+  if (n >= 0) return `+ ${n}${suffix}`;
+  return `- ${Math.abs(n)}${suffix}`;
+}
+
+export function formatSignedShort(bonus) {
+  const n = Math.trunc(Number(bonus) || 0);
+  return n >= 0 ? `+${n}` : `${n}`;
+}
+
+/**
+ * Beyond20-style attack/check formula label, e.g. "1d20 + 6", "1d20 - 2", "1d20 + 6 + 1d4".
+ */
+export function formatAttackFormula(attackBonus, hasBless = false) {
+  const b = Math.trunc(Number(attackBonus) || 0);
+  let f = "1d20";
+  if (b > 0) f += ` + ${b}`;
+  else if (b < 0) f += ` - ${-b}`;
+  if (hasBless) f += " + 1d4";
+  return f;
+}
+
+/**
+ * Beyond20 `convertRollToText` exact d20 box format (always shows a single die roll `(d20Val)`):
+ *   standout=true  -> "{[[ 21 [1d20 + 6] = (15) + 6]]}"
+ *   standout=false -> "[[ 18 [1d20 + 6] = (12) + 6]]"
+ * Note: Omits Roll20-2014's `+ 1d0cs>0cf>1` marker so Roll20 2024 hover tooltips stay clean
+ * without exposing any hidden formula; crits are shown via `(20)` and `<Type> Critical Damage`.
+ */
+export function formatAttackBox(
+  d20Val,
+  attackBonus,
+  blessVal = null,
+  standout = true
+) {
+  const b = Math.trunc(Number(attackBonus) || 0);
+  const total = d20Val + b + (blessVal ?? 0);
+  const f = formatAttackFormula(b, blessVal !== null);
+  let parts = `(${d20Val})`;
+  if (b > 0) parts += ` + ${b}`;
+  else if (b < 0) parts += ` - ${-b}`;
+  if (blessVal !== null) parts += ` + (${blessVal})`;
+  const prefix = standout ? "{" : "";
+  const suffix = standout ? "}" : "";
+  return `${prefix}[[ ${total} [${f}] = ${parts}]]${suffix}`;
+}
+
+/**
+ * Beyond20 `convertRollToText` fake single-die-per-nominal-die damage format:
+ *   no modifier  -> "[[ 9 [1d10] = (9)]]"
+ *   +4 modifier  -> "[[ 13 [1d10 + 4] = (9) + 4]]"
+ *   multi-die    -> "[[ 16 [3d8] = (6 + 4 + 6)]]"
+ */
+export function formatDamageRoll(dice, sides, damageBonus = 0) {
+  const mod = Math.trunc(Number(damageBonus) || 0);
+  const diceSum = dice.reduce((s, d) => s + d, 0);
+  const total = Math.max(0, diceSum + mod);
+  const modStr = mod > 0 ? ` + ${mod}` : mod < 0 ? ` - ${-mod}` : "";
+  const formula = `${dice.length}d${sides}${modStr}`;
+  const breakdown = `(${dice.join(" + ")})${modStr}`;
+  return `[[ ${total} [${formula}] = ${breakdown}]]`;
+}
+
+/**
+ * Parses arbitrary D&D dice expressions such as "1d8 + 4", "2d6+1d4-1", "3d8", or "5".
+ */
+export function parseDiceFormula(formula) {
+  const raw = String(formula ?? "").trim();
+  if (!raw) return { terms: [], flatBonus: 0 };
+
+  const cleaned = raw.replace(/\s+/g, "").replace(/[−–]/g, "-");
+  const tokenRe = /([+-]?)(?:(\d*)d(\d+)|(\d+))/gi;
+  const terms = [];
+  let flatBonus = 0;
+
+  let match;
+  while ((match = tokenRe.exec(cleaned)) !== null) {
+    if (!match[0]) break;
+    const sign = match[1] === "-" ? -1 : 1;
+    if (match[3]) {
+      const count = clampInt(match[2] ? parseInt(match[2], 10) : 1, 1, 40, 1);
+      const sides = clampInt(parseInt(match[3], 10), 2, 100, 6);
+      if (sign > 0) {
+        const existing = terms.find((t) => t.sides === sides);
+        if (existing) existing.count += count;
+        else terms.push({ count, sides });
+      }
+    } else if (match[4]) {
+      flatBonus += sign * parseInt(match[4], 10);
+    }
+  }
+
+  return { terms, flatBonus };
+}
+
+/**
+ * Scales a base dice formula for cantrip progression or spell-slot upcasting.
+ */
+export function scaleDiceFormula(
+  baseFormula,
+  {
+    cantripDice = 1,
+    scalesWithCantrip = false,
+    upcastLevels = 0,
+    upcastDie = "",
+    upcastFlat = 0,
+  } = {}
+) {
+  const parsed = parseDiceFormula(baseFormula);
+  const terms = parsed.terms.map((t) => ({ ...t }));
+  let flatBonus = parsed.flatBonus;
+
+  if (scalesWithCantrip && terms.length > 0 && cantripDice > 1) {
+    terms[0].count = terms[0].count * cantripDice;
+  }
+
+  if (upcastLevels > 0 && upcastDie) {
+    const upParsed = parseDiceFormula(upcastDie);
+    for (const ut of upParsed.terms) {
+      const addCount = ut.count * upcastLevels;
+      const existing = terms.find((t) => t.sides === ut.sides);
+      if (existing) existing.count += addCount;
+      else terms.push({ count: addCount, sides: ut.sides });
+    }
+    flatBonus += upParsed.flatBonus * upcastLevels;
+  }
+
+  if (upcastLevels > 0 && upcastFlat) {
+    flatBonus += upcastFlat * upcastLevels;
+  }
+
+  const termStrs = terms.map((t) => `${t.count}d${t.sides}`);
+  let out = termStrs.join(" + ");
+  if (flatBonus > 0) out = out ? `${out} + ${flatBonus}` : `${flatBonus}`;
+  else if (flatBonus < 0) out = out ? `${out} - ${-flatBonus}` : `${flatBonus}`;
+  return out || "0";
+}
+
+/**
+ * Rolls any parsed dice formula using uncapped Best of 3 for every nominal die,
+ * showing ONLY 1 face per nominal die when expanded in Roll20.
+ */
+export function rollParsedDamage(
+  formula,
+  {
+    extraBonus = 0,
+    isCritDamage = false,
+    guaranteedDoubles = false,
+    sortDice = false,
+    rng = Math.random,
+  } = {}
+) {
+  const parsed = parseDiceFormula(formula);
+  const totalFlat = isCritDamage
+    ? 0
+    : parsed.flatBonus + Math.trunc(Number(extraBonus) || 0);
+
+  const termRolls = [];
+  const allDice = [];
+  let doubledFaces = [];
+
+  for (let idx = 0; idx < parsed.terms.length; idx++) {
+    const term = parsed.terms[idx];
+    const dice = Array.from({ length: term.count }, () =>
+      rollDamageDie(term.sides, rng)
+    );
+
+    if (guaranteedDoubles && idx === 0 && dice.length >= 2) {
+      if (new Set(dice).size === dice.length) {
+        const i = randInt(0, dice.length - 1, rng);
+        const offset = randInt(1, dice.length - 1, rng);
+        const j = (i + offset) % dice.length;
+        dice[j] = dice[i];
+      }
+      const freq = new Map();
+      for (const d of dice) freq.set(d, (freq.get(d) || 0) + 1);
+      doubledFaces = Array.from(freq.entries())
+        .filter(([, c]) => c >= 2)
+        .map(([face]) => face)
+        .sort((a, b) => a - b);
+    }
+
+    if (sortDice) {
+      dice.sort((a, b) => a - b);
+    }
+
+    termRolls.push({ count: term.count, sides: term.sides, dice });
+    allDice.push(...dice);
+  }
+
+  const diceSum = allDice.reduce((s, d) => s + d, 0);
+  const total = Math.max(0, diceSum + totalFlat);
+
+  if (termRolls.length === 0) {
+    const safeFlat = Math.max(0, totalFlat);
+    return {
+      expr: `[[ ${safeFlat} [${safeFlat}] = ${safeFlat}]]`,
+      total: safeFlat,
+      dice: [],
+      doubledFaces: [],
+      formula: String(safeFlat),
+      flatBonus: safeFlat,
+    };
+  }
+
+  const modStr =
+    totalFlat > 0 ? ` + ${totalFlat}` : totalFlat < 0 ? ` - ${-totalFlat}` : "";
+  const formulaLabel = `${termRolls
+    .map((t) => `${t.count}d${t.sides}`)
+    .join(" + ")}${modStr}`;
+  const breakdown = `${termRolls
+    .map((t) => `(${t.dice.join(" + ")})`)
+    .join(" + ")}${modStr}`;
+
+  return {
+    expr: `[[ ${total} [${formulaLabel}] = ${breakdown}]]`,
+    total,
+    dice: allDice,
+    doubledFaces,
+    formula: formulaLabel,
+    flatBonus: totalFlat,
+  };
+}
+
+export function formatBracketedSum(diceArray) {
+  return `[[${diceArray.join(" + ")}]]`;
+}
+
+export function formatBracketedChips(diceArray) {
+  return diceArray.map((d) => `[[${d}]]`).join(" ");
+}
+
+function shuffleInPlace(arr, rng) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = randInt(0, i, rng);
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
+/**
+ * Cleans D&D Beyond scraped range strings (e.g. "5ft.Reach" -> "5ft.",
+ * "120 ft. Ranged" -> "120ft.", "Self15ft. Cone" -> "Self (15ft. Cone)").
+ */
+export function cleanRangeText(raw) {
+  let s = String(raw ?? "").replace(/[\r\n]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  s = s.replace(/(\d+)\s+ft\.?/gi, "$1ft.");
+  s = s.replace(/(ft\.?)(?:\s*(?:reach|melee|ranged|sight))+\b/gi, "ft.");
+  s = s.replace(/\b(Touch|Self)(?:\s*(?:reach|melee|ranged))+\b/gi, "$1");
+  s = s.replace(/^Self\s*(\d+ft\.[^)]*)$/i, "Self ($1)");
+  s = s.replace(/(\d+ft\.)\s*(\d+ft\.\s*[A-Za-z]+)/i, "$1 ($2)");
+  return s.trim();
+}
+
+/**
+ * Rolls d20 attack/check rolls:
+ * - Non-forced-crit rolls use `d20Roller` (Best of 2 for attacks, Best of 3 for saves/checks).
+ * - Forced crit modes force `20` (NOT best-of-2/3).
+ * - Kept roll is placed first in multi-box modes (`{high} | low`, `{20} | low`, `{low} | high`)
+ *   matching Beyond20's card appearance, and every d20 box shows a single die face `(die)`.
+ */
+export function rollAttack({
+  mode = "normal",
+  attackBonus = 0,
+  bless = false,
+  critThreshold = 20,
+  d20Roller = rollD20,
+  rng = Math.random,
+} = {}) {
+  const b = Math.trunc(Number(attackBonus) || 0);
+  const thresh = clampInt(critThreshold, 18, 20, 20);
+  const blessVal = bless ? rollDamageDie(4, rng) : null;
+  const makeEntry = (die, discarded) => ({
+    die,
+    discarded,
+    isCrit: die >= thresh,
+    total: die + b + (blessVal ?? 0),
+    expr: formatAttackBox(die, b, blessVal, !discarded),
+  });
+
+  let rolls = [];
+  let artificialCrit = false;
+
+  switch (mode) {
+    case "normal":
+    case "elven1": {
+      rolls = [makeEntry(d20Roller(rng), false)];
+      break;
+    }
+    case "roll_twice": {
+      const pair = [d20Roller(rng), d20Roller(rng)];
+      rolls = pair.map((d) => makeEntry(d, false));
+      break;
+    }
+    case "advantage": {
+      const pair = [d20Roller(rng), d20Roller(rng)].sort((a, b2) => b2 - a);
+      rolls = [makeEntry(pair[0], false), makeEntry(pair[1], true)];
+      break;
+    }
+    case "elven":
+    case "elven2": {
+      const dice = [d20Roller(rng), d20Roller(rng), d20Roller(rng)].sort(
+        (a, b2) => b2 - a
+      );
+      rolls = dice.map((d, idx) => makeEntry(d, idx !== 0));
+      break;
+    }
+    case "disadvantage": {
+      const pair = [d20Roller(rng), d20Roller(rng)].sort((a, b2) => a - b2);
+      rolls = [makeEntry(pair[0], false), makeEntry(pair[1], true)];
+      break;
+    }
+    case "crit1": {
+      artificialCrit = true;
+      rolls = [makeEntry(20, false)];
+      break;
+    }
+    case "crit2": {
+      artificialCrit = true;
+      const otherDie = Math.min(thresh - 1, d20Roller(rng));
+      rolls = [makeEntry(20, false), makeEntry(otherDie, true)];
+      break;
+    }
+    case "crit_twice": {
+      artificialCrit = true;
+      const otherDie = Math.min(thresh - 1, d20Roller(rng));
+      rolls = [makeEntry(20, false), makeEntry(otherDie, false)];
+      break;
+    }
+    default: {
+      rolls = [makeEntry(d20Roller(rng), false)];
+    }
+  }
+
+  const activeRolls = rolls.filter((r) => !r.discarded);
+  const winningDie =
+    mode === "disadvantage"
+      ? Math.min(...activeRolls.map((r) => r.die))
+      : Math.max(...activeRolls.map((r) => r.die));
+  const isCrit = activeRolls.some((r) => r.die >= thresh);
+  const attackRowExpr = rolls.map((r) => r.expr).join(" | ");
+  const total = winningDie + b + (blessVal ?? 0);
+
+  return {
+    mode,
+    rolls,
+    r1Die: rolls[0]?.die ?? null,
+    r2Die: rolls[1]?.die ?? null,
+    winningDie,
+    attackBonus: b,
+    blessVal,
+    critThreshold: thresh,
+    total,
+    isCrit,
+    artificialCrit,
+    attackRowExpr,
+  };
+}
+
+function sanitizeTemplateText(text) {
+  return String(text ?? "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\{\{/g, "(")
+    .replace(/\}\}/g, ")")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function buildWhisperPrefix(whisperMode, cleanName) {
+  if (whisperMode === "self") return `/w "${cleanName}" `;
+  if (whisperMode === "gm") return "/w gm ";
+  return "";
+}
+
+function assembleDefaultTemplate(whisperMode, cleanName, cardTitle, rows, suffix = "") {
+  const prefix = buildWhisperPrefix(whisperMode, cleanName);
+  const parts = [`${prefix}&{template:default}`, `{{name=${sanitizeTemplateText(cardTitle)}}}`];
+  const usedKeys = new Set(["name"]);
+  for (const [k, v] of rows) {
+    const baseKey = sanitizeTemplateText(k);
+    let finalKey = baseKey;
+    if (usedKeys.has(finalKey)) {
+      let n = 2;
+      while (usedKeys.has(`${baseKey} (${n})`)) n++;
+      finalKey = `${baseKey} (${n})`;
+    }
+    usedKeys.add(finalKey);
+    parts.push(`{{${finalKey}=${v}}}`);
+  }
+  return `${parts.join(" ")}${suffix}`.replace(/[\r\n]+/g, " ").trim();
+}
+
+/**
+ * Formats Beyond20's exact `Total ...` summary roll box:
+ *   [15, 13, 2] -> "[[ 30 [15 + 13 + 2] = 15 + 13 + 2]]"
+ */
+export function formatTotalSumExpr(numbers) {
+  const vals = (numbers || []).map((n) => Math.max(0, Math.trunc(Number(n) || 0)));
+  const sum = vals.reduce((s, n) => s + n, 0);
+  const joined = vals.join(" + ");
+  return `[[ ${sum} [${joined}] = ${joined}]]`;
+}
+
+/**
+ * Builds Beyond20's `{{Totals=}}` + `{{Total ...}}` rows from rolled damage entries,
+ * matching Beyond20's `roll_renderer.js` (`total_damages`) logic.
+ */
+export function buildBeyond20TotalsRows(
+  damageEntries = [],
+  { hasAttack = true, forceTotals = false } = {}
+) {
+  const nonCrit = damageEntries.filter((e) => !e.isCrit && !e.isHealing);
+  const crit = damageEntries.filter((e) => e.isCrit && !e.isHealing);
+  const has2H = nonCrit.some((e) => e.kind === "versatile");
+
+  const regularNonCrit = nonCrit.filter((e) => e.kind === "regular");
+  const versatileNonCrit = nonCrit.filter((e) => e.kind === "versatile");
+  const additionalNonCrit = nonCrit.filter((e) => e.kind === "additional");
+  const conditionalNonCrit = nonCrit.filter((e) => e.kind === "conditional");
+
+  if (!forceTotals) {
+    if (
+      has2H &&
+      additionalNonCrit.length === 0 &&
+      conditionalNonCrit.length === 0 &&
+      crit.length === 0
+    ) {
+      return [];
+    }
+    if (nonCrit.length <= 1 && crit.length <= 1) {
+      return [];
+    }
+  }
+
+  const out = [["Totals", ""]];
+  const condVals = conditionalNonCrit.map((e) => e.total);
+
+  if (has2H) {
+    const h1 = [...regularNonCrit, ...additionalNonCrit].map((e) => e.total);
+    const h2 = [...versatileNonCrit, ...additionalNonCrit].map((e) => e.total);
+    if (condVals.length > 0 && crit.length === 0) {
+      out.push(["Total Conditional", formatTotalSumExpr(condVals)]);
+    }
+    if (h1.length > 0) out.push(["Total 1-Handed Damage", formatTotalSumExpr(h1)]);
+    if (h2.length > 0) out.push(["Total 2-Handed Damage", formatTotalSumExpr(h2)]);
+
+    if (crit.length > 0) {
+      const h1Crit = crit
+        .filter((e) => e.kind === "regular" || e.kind === "additional")
+        .map((e) => e.total);
+      const h2Crit = crit
+        .filter((e) => e.kind === "versatile" || e.kind === "additional")
+        .map((e) => e.total);
+      if (h1Crit.length > 0) {
+        out.push(["Total Critical 1-Handed Damage", formatTotalSumExpr(h1Crit)]);
+      }
+      if (h2Crit.length > 0) {
+        out.push(["Total Critical 2-Handed Damage", formatTotalSumExpr(h2Crit)]);
+      }
+      if (condVals.length > 0) {
+        out.push(["Total Conditional", formatTotalSumExpr(condVals)]);
+      }
+      if (hasAttack && h1.length > 0 && h1Crit.length > 0) {
+        out.push([
+          "Total Combined 1 Handed",
+          formatTotalSumExpr([...h1, ...h1Crit, ...condVals]),
+        ]);
+      }
+      if (hasAttack && h2.length > 0 && h2Crit.length > 0) {
+        out.push([
+          "Total Combined 2 Handed",
+          formatTotalSumExpr([...h2, ...h2Crit, ...condVals]),
+        ]);
+      }
+    }
+  } else {
+    const reg = [...regularNonCrit, ...additionalNonCrit].map((e) => e.total);
+    if (condVals.length > 0 && crit.length === 0) {
+      out.push(["Total Conditional", formatTotalSumExpr(condVals)]);
+    }
+    if (reg.length > 0) out.push(["Total Damage", formatTotalSumExpr(reg)]);
+
+    if (crit.length > 0) {
+      const regCrit = crit
+        .filter((e) => e.kind === "regular" || e.kind === "additional")
+        .map((e) => e.total);
+      if (regCrit.length > 0) {
+        out.push(["Total Critical Damage", formatTotalSumExpr(regCrit)]);
+      }
+      if (condVals.length > 0) {
+        out.push(["Total Conditional", formatTotalSumExpr(condVals)]);
+      }
+      if (hasAttack && reg.length > 0 && regCrit.length > 0) {
+        out.push(["Total Combined", formatTotalSumExpr([...reg, ...regCrit])]);
+      }
+    }
+  }
+
+  return out.length > 1 ? out : [];
+}
+
+function appendBonusDamageRows(
+  rows,
+  { isCrit = false, sneakAttackDice = 0, allowSneak = false, huntersMarkActive = false, hexActive = false, rng = Math.random } = {}
+) {
+  let bonusDamageTotal = 0;
+  let bonusCritTotal = 0;
+
+  const safeSneak = allowSneak ? clampInt(sneakAttackDice, 0, 20, 0) : 0;
+  if (safeSneak > 0) {
+    const sneakDmg = rollParsedDamage(`${safeSneak}d6`, { rng });
+    bonusDamageTotal += sneakDmg.total;
+    rows.push(["Sneak Attack", sneakDmg.expr]);
+    if (isCrit) {
+      const sneakCrit = rollParsedDamage(`${safeSneak}d6`, {
+        isCritDamage: true,
+        rng,
+      });
+      if (sneakCrit.dice.length > 0) {
+        bonusCritTotal += sneakCrit.total;
+        rows.push(["Sneak Attack Critical Damage", sneakCrit.expr]);
+      }
+    }
+  }
+
+  if (huntersMarkActive) {
+    const hmDmg = rollParsedDamage("1d6", { rng });
+    bonusDamageTotal += hmDmg.total;
+    rows.push(["Hunter's Mark", hmDmg.expr]);
+    if (isCrit) {
+      const hmCrit = rollParsedDamage("1d6", { isCritDamage: true, rng });
+      if (hmCrit.dice.length > 0) {
+        bonusCritTotal += hmCrit.total;
+        rows.push(["Hunter's Mark Critical Damage", hmCrit.expr]);
+      }
+    }
+  }
+
+  if (hexActive) {
+    const hexDmg = rollParsedDamage("1d6", { rng });
+    bonusDamageTotal += hexDmg.total;
+    rows.push(["Hex", hexDmg.expr]);
+    if (isCrit) {
+      const hexCrit = rollParsedDamage("1d6", { isCritDamage: true, rng });
+      if (hexCrit.dice.length > 0) {
+        bonusCritTotal += hexCrit.total;
+        rows.push(["Hex Critical Damage", hexCrit.expr]);
+      }
+    }
+  }
+
+  return { bonusDamageTotal, bonusCritTotal };
+}
+
+/**
+ * Core 2025 built-in spells: Fire Bolt, Poison Spray (2024/2025 30ft. Attack),
+ * and Chromatic Orb (2024/2025 guaranteed doubles & leaps).
+ */
+export function rollSpell({
+  spellId,
+  stats,
+  characterName = "Sassette",
+  mode = "normal",
+  bless = false,
+  critThreshold,
+  slotLevel = 1,
+  damageType = "Thunder",
+  sortOrbDice = false,
+  huntersMarkActive = false,
+  hexActive = false,
+  whisperMode = "public",
+  leapNumber = 0,
+  damageBonus,
+  rng = Math.random,
+} = {}) {
+  const safeStats =
+    stats?.spellAttackBonus !== undefined
+      ? stats
+      : computeCharacterStats(stats || {});
+  const cleanName = sanitizeTemplateText(characterName) || "Sassette";
+  const dmgMod =
+    damageBonus !== undefined
+      ? clampInt(damageBonus, -10, 30, 0)
+      : clampInt(safeStats.damageBonus ?? 0, -10, 30, 0);
+
+  const attack = rollAttack({
+    mode,
+    attackBonus: safeStats.spellAttackBonus,
+    bless,
+    critThreshold: critThreshold ?? safeStats.critThreshold ?? 20,
+    rng,
+  });
+
+  const safeSlot = clampInt(slotLevel, 1, 9, 1);
+  let spellTitle = "";
+  const cardTitle = cleanName;
+  let range = "";
+  let dmgType = "";
+  let sides = 10;
+  let damageDice = [];
+  let critDice = [];
+  let doubledFaces = [];
+  const rows = [];
+
+  if (spellId === "fire_bolt") {
+    spellTitle = "Fire Bolt";
+    range = "120ft.";
+    dmgType = "Fire";
+    sides = 10;
+    damageDice = Array.from({ length: safeStats.cantripDice }, () =>
+      rollDamageDie(10, rng)
+    );
+    critDice = Array.from({ length: safeStats.cantripDice }, () =>
+      rollDamageDie(10, rng)
+    );
+    rows.push(["Source", "Evocation Cantrip"]);
+    rows.push(["Range", range]);
+    rows.push(["Fire Bolt", attack.attackRowExpr]);
+    rows.push(["Fire Damage", formatDamageRoll(damageDice, 10, dmgMod)]);
+    if (attack.isCrit) {
+      rows.push(["Fire Critical Damage", formatDamageRoll(critDice, 10, 0)]);
+    }
+  } else if (spellId === "poison_spray") {
+    // Strictly 2024/2025 ruleset: Necromancy Cantrip, 30ft., Ranged Spell Attack
+    spellTitle = "Poison Spray";
+    range = "30ft.";
+    dmgType = "Poison";
+    sides = 12;
+    damageDice = Array.from({ length: safeStats.cantripDice }, () =>
+      rollDamageDie(12, rng)
+    );
+    critDice = Array.from({ length: safeStats.cantripDice }, () =>
+      rollDamageDie(12, rng)
+    );
+    rows.push(["Source", "Necromancy Cantrip"]);
+    rows.push(["Range", range]);
+    rows.push(["Poison Spray", attack.attackRowExpr]);
+    rows.push(["Poison Damage", formatDamageRoll(damageDice, 12, dmgMod)]);
+    if (attack.isCrit) {
+      rows.push(["Poison Critical Damage", formatDamageRoll(critDice, 12, 0)]);
+    }
+  } else if (spellId === "chromatic_orb") {
+    dmgType = CHROMATIC_DAMAGE_TYPES.includes(damageType)
+      ? damageType
+      : "Thunder";
+    const leapSuffix =
+      leapNumber > 0 ? ` — Leap ${leapNumber}/${safeSlot}` : "";
+    spellTitle = `Chromatic Orb (Slot ${safeSlot}${leapSuffix})`;
+    range = "90ft.";
+    sides = 8;
+
+    const orb = rollChromaticOrbDice(safeSlot, { sortDice: sortOrbDice, rng });
+    damageDice = orb.dice;
+    doubledFaces = orb.doubledFaces;
+    critDice = Array.from({ length: 2 + safeSlot }, () =>
+      rollDamageDie(8, rng)
+    );
+    if (sortOrbDice) {
+      critDice.sort((a, b) => a - b);
+    }
+
+    const ord = formatOrdinal(safeSlot);
+    const sourceText =
+      safeSlot > 1
+        ? `1st Level Evocation (Cast at ${ord} Level)`
+        : "1st Level Evocation";
+    rows.push(["Source", sourceText]);
+    rows.push(["Range", range]);
+    if (safeSlot > 1) {
+      rows.push(["Cast at", `${ord} Level`]);
+    }
+    rows.push(["Chromatic Orb", attack.attackRowExpr]);
+    rows.push([`${dmgType} Damage`, formatDamageRoll(damageDice, 8, dmgMod)]);
+    if (attack.isCrit) {
+      rows.push([
+        `${dmgType} Critical Damage`,
+        formatDamageRoll(critDice, 8, 0),
+      ]);
+    }
+  } else {
+    throw new Error(`Unsupported core spellId: ${spellId}`);
+  }
+
+  const { bonusDamageTotal, bonusCritTotal } = appendBonusDamageRows(rows, {
+    isCrit: Boolean(attack.isCrit),
+    huntersMarkActive,
+    hexActive,
+    rng,
+  });
+
+  const damageDiceSum = damageDice.reduce((s, d) => s + d, 0);
+  const damageTotal = Math.max(0, damageDiceSum + dmgMod) + bonusDamageTotal;
+  const critTotal = critDice.reduce((s, d) => s + d, 0) + bonusCritTotal;
+  const macro = assembleDefaultTemplate(whisperMode, cleanName, cardTitle, rows);
+
+  return {
+    macro,
+    spellId,
+    spellTitle,
+    cardTitle,
+    range,
+    sides,
+    damageType: dmgType,
+    damageBonus: dmgMod,
+    slotLevel: spellId === "chromatic_orb" ? safeSlot : 0,
+    leapNumber,
+    isSaveOnly: false,
+    attack,
+    damageDice,
+    damageTotal,
+    critDice,
+    critTotal,
+    doubledFaces,
+    isCrit: Boolean(attack.isCrit),
+    stats: { ...safeStats, damageBonus: dmgMod },
+    characterName: cleanName,
+  };
+}
+
+/**
+ * Beyond20 `&{template:default}` roll for Ability Checks, Saving Throws, Concentration,
+ * Death Saves, Skills, and Initiative.
+ * Uses Best-of-3 d20 (`3d20kh1`) for all non-forced-crit rolls and supports Crit modes (`crit1`, `crit2`, `crit_twice`).
+ */
+export function rollD20Check({
+  title,
+  bonus = 0,
+  characterName = "Sassette",
+  mode = "normal",
+  bless = false,
+  includeTracker = false,
+  effects = [],
+  whisperMode = "public",
+  rng = Math.random,
+} = {}) {
+  const cleanName = sanitizeTemplateText(characterName) || "Sassette";
+  const b = Math.trunc(Number(bonus) || 0);
+  const rowTitle = sanitizeTemplateText(title || `Check (${formatSignedShort(b)})`);
+  const attack = rollAttack({
+    mode,
+    attackBonus: b,
+    bless,
+    d20Roller: rollCheckD20,
+    rng,
+  });
+
+  const rows = [];
+  if (Array.isArray(effects) && effects.length > 0) {
+    rows.push(["Effects", sanitizeTemplateText(effects.join(", "))]);
+  }
+  rows.push([rowTitle, attack.attackRowExpr]);
+
+  const trackerSuffix = includeTracker ? ` [[${attack.total} &{tracker}]]` : "";
+  const macro = assembleDefaultTemplate(
+    whisperMode,
+    cleanName,
+    cleanName,
+    rows,
+    trackerSuffix
+  );
+
+  return {
+    macro,
+    spellTitle: rowTitle,
+    cardTitle: cleanName,
+    damageType: "",
+    damageBonus: 0,
+    damageDice: [],
+    damageTotal: 0,
+    critDice: [],
+    critTotal: 0,
+    doubledFaces: [],
+    isSaveOnly: false,
+    isCrit: Boolean(attack.isCrit),
+    attack,
+    characterName: cleanName,
+  };
+}
+
+/**
+ * Beyond20 `&{template:default}` roll for any Weapon Attack or Combat Action on the sheet.
+ * Supports save-based combat actions (e.g. Dragonborn Breath Weapon), ability overrides
+ * (2025 Bladesong INT, Pact of the Blade CHA, Battle Smith / Armorer INT), Barbarian Rage,
+ * Fighter/Champion expanded crit threshold, Sneak Attack, Hunter's Mark, and Hex.
+ */
+export function rollWeaponAttack({
+  weapon,
+  stats,
+  abilities = null,
+  characterName = "Sassette",
+  mode = "normal",
+  bless = false,
+  critThreshold,
+  bladesongActive = false,
+  pactBladeActive = false,
+  artificerIntActive = false,
+  rageBonus = 0,
+  sneakAttackDice = 0,
+  huntersMarkActive = false,
+  hexActive = false,
+  extraDamageBonus = 0,
+  whisperMode = "public",
+  rng = Math.random,
+} = {}) {
+  const safeStats =
+    stats?.spellMod !== undefined || stats?.intMod !== undefined
+      ? stats
+      : computeCharacterStats(stats || {});
+  const cleanName = sanitizeTemplateText(characterName) || "Sassette";
+  const fallbackMod = safeStats.spellMod ?? safeStats.intMod ?? 0;
+  const w = weapon || {
+    name: "Rapier",
+    attackType: "Melee Weapon",
+    range: "5ft.",
+    toHit: fallbackMod + safeStats.pb,
+    damageFormula: `1d8 + ${fallbackMod}`,
+    damageType: "Piercing",
+    abilityMod: fallbackMod,
+    usesInt: true,
+    usesOverrideAbility: true,
+    finesse: true,
+    twoHanded: false,
+    proficient: true,
+  };
+
+  const dmgType = sanitizeTemplateText(w.damageType || "Piercing");
+
+  // Save-based combat action (e.g., Breath Weapon, Dragonborn, Battlemaster save action)
+  if (w.isSaveAction) {
+    const cardTitle = `${sanitizeTemplateText(w.name)} (${cleanName})`;
+    const rows = [];
+    const cleanedRange = cleanRangeText(w.range || "");
+    if (cleanedRange) rows.push(["Range", sanitizeTemplateText(cleanedRange)]);
+    const dc = isValidNumber(w.saveDC)
+      ? clampInt(w.saveDC, 1, 40, 10)
+      : safeStats.spellSaveDC ?? 10;
+    const saveAbility = sanitizeTemplateText(w.saveAbility || "Dexterity");
+    rows.push(["Save", `${saveAbility} DC ${dc}`]);
+    const primaryDmg = rollParsedDamage(w.damageFormula || "1d6", {
+      extraBonus: Math.trunc(Number(extraDamageBonus) || 0),
+      rng,
+    });
+    rows.push([`${dmgType} Damage`, primaryDmg.expr]);
+    const macro = assembleDefaultTemplate(whisperMode, cleanName, cardTitle, rows);
+    return {
+      macro,
+      spellTitle: w.name,
+      cardTitle,
+      damageType: dmgType,
+      damageBonus: primaryDmg.flatBonus,
+      damageDice: primaryDmg.dice,
+      damageTotal: primaryDmg.total,
+      critDice: [],
+      critTotal: 0,
+      doubledFaces: [],
+      isSaveOnly: true,
+      isCrit: false,
+      attack: null,
+      bladesongApplied: false,
+      overrideApplied: false,
+      rageApplied: false,
+      characterName: cleanName,
+    };
+  }
+
+  const baseAbilityMod = isValidNumber(w.abilityMod)
+    ? Number(w.abilityMod)
+    : 0;
+  const isRanged = /ranged/i.test(String(w.attackType || ""));
+  const intMod = getAbilityMod(abilities, "INT", safeStats.intMod ?? 0);
+  const chaMod = getAbilityMod(
+    abilities,
+    "CHA",
+    safeStats.spellAbility === "CHA" ? safeStats.spellMod ?? 0 : 0
+  );
+
+  let overrideMod = baseAbilityMod;
+  let bladesongApplied = false;
+  if (!w.usesOverrideAbility && !w.usesInt) {
+    if (bladesongActive && w.proficient !== false && !w.twoHanded && intMod > overrideMod) {
+      overrideMod = intMod;
+      bladesongApplied = true;
+    }
+    if (pactBladeActive && chaMod > overrideMod) {
+      overrideMod = chaMod;
+      bladesongApplied = false;
+    }
+    if (artificerIntActive && intMod > overrideMod) {
+      overrideMod = intMod;
+      bladesongApplied = false;
+    }
+  }
+  const overrideDelta = Math.max(0, overrideMod - baseAbilityMod);
+  const appliedRage = !isRanged ? clampInt(rageBonus, 0, 10, 0) : 0;
+
+  const effectiveToHit = Math.trunc(Number(w.toHit) || 0) + overrideDelta;
+  const effectiveExtraDmg =
+    Math.trunc(Number(extraDamageBonus) || 0) + overrideDelta + appliedRage;
+
+  const attack = rollAttack({
+    mode,
+    attackBonus: effectiveToHit,
+    bless,
+    critThreshold: critThreshold ?? safeStats.critThreshold ?? 20,
+    rng,
+  });
+
+  const primaryDmg = rollParsedDamage(w.damageFormula || "1d4", {
+    extraBonus: effectiveExtraDmg,
+    isCritDamage: false,
+    rng,
+  });
+  const primaryCrit = attack.isCrit
+    ? rollParsedDamage(w.damageFormula || "1d4", {
+        isCritDamage: true,
+        rng,
+      })
+    : null;
+
+  const hasVersatile = Boolean(
+    w.versatileDamageFormula && String(w.versatileDamageFormula).trim()
+  );
+  const versatileDmg = hasVersatile
+    ? rollParsedDamage(w.versatileDamageFormula, {
+        extraBonus: effectiveExtraDmg,
+        isCritDamage: false,
+        rng,
+      })
+    : null;
+  const versatileCrit =
+    hasVersatile && attack.isCrit
+      ? rollParsedDamage(w.versatileDamageFormula, {
+          isCritDamage: true,
+          rng,
+        })
+      : null;
+
+  const rows = [];
+  const nonCritRows = [];
+  const critRows = [];
+  const damageEntries = [];
+
+  rows.push([sanitizeTemplateText(w.name), attack.attackRowExpr]);
+
+  if (hasVersatile) {
+    nonCritRows.push([`${dmgType} (1-Hand) Damage`, primaryDmg.expr]);
+    damageEntries.push({
+      label: `${dmgType} (1-Hand) Damage`,
+      total: primaryDmg.total,
+      kind: "regular",
+      isCrit: false,
+      isHealing: false,
+    });
+    nonCritRows.push([`${dmgType} (2-Hand) Damage`, versatileDmg.expr]);
+    damageEntries.push({
+      label: `${dmgType} (2-Hand) Damage`,
+      total: versatileDmg.total,
+      kind: "versatile",
+      isCrit: false,
+      isHealing: false,
+    });
+    if (primaryCrit && primaryCrit.dice.length > 0) {
+      critRows.push([`${dmgType} (1-Hand) Critical Damage`, primaryCrit.expr]);
+      damageEntries.push({
+        label: `${dmgType} (1-Hand) Critical Damage`,
+        total: primaryCrit.total,
+        kind: "regular",
+        isCrit: true,
+        isHealing: false,
+      });
+    }
+    if (versatileCrit && versatileCrit.dice.length > 0) {
+      critRows.push([`${dmgType} (2-Hand) Critical Damage`, versatileCrit.expr]);
+      damageEntries.push({
+        label: `${dmgType} (2-Hand) Critical Damage`,
+        total: versatileCrit.total,
+        kind: "versatile",
+        isCrit: true,
+        isHealing: false,
+      });
+    }
+  } else {
+    nonCritRows.push([`${dmgType} Damage`, primaryDmg.expr]);
+    damageEntries.push({
+      label: `${dmgType} Damage`,
+      total: primaryDmg.total,
+      kind: "regular",
+      isCrit: false,
+      isHealing: false,
+    });
+    if (primaryCrit && primaryCrit.dice.length > 0) {
+      critRows.push([`${dmgType} Critical Damage`, primaryCrit.expr]);
+      damageEntries.push({
+        label: `${dmgType} Critical Damage`,
+        total: primaryCrit.total,
+        kind: "regular",
+        isCrit: true,
+        isHealing: false,
+      });
+    }
+  }
+
+  // Extra item & class passive damages (e.g. Dragonlance Force vs Dragons, Holy Avenger Radiant vs Fiends/Undead, Paladin Radiant Strikes)
+  const extraList = [];
+  if (Array.isArray(w.extraDamages)) {
+    for (const ed of w.extraDamages) {
+      if (ed && ed.formula) extraList.push(ed);
+    }
+  }
+  if (w.secondaryDamageFormula) {
+    extraList.push({
+      formula: w.secondaryDamageFormula,
+      type: w.secondaryDamageType || "Bonus",
+    });
+  }
+
+  let secondaryTotal = 0;
+  let secondaryCritTotal = 0;
+  const seenOtherDamages = {};
+  for (const extra of extraList) {
+    const rawType = sanitizeTemplateText(extra.type || "Bonus");
+    const isParen = rawType.includes("(") && rawType.includes(")");
+    let isConditional = Boolean(extra.conditional);
+    if (!isConditional && isParen) {
+      const baseType = rawType.split("(")[0].trim().toLowerCase();
+      if (seenOtherDamages[baseType]) {
+        isConditional = true;
+      }
+      seenOtherDamages[baseType] = true;
+    }
+    const extraDmg = rollParsedDamage(extra.formula, { rng });
+    secondaryTotal += extraDmg.total;
+    const rowLabel = /\bDamage$/i.test(rawType) ? rawType : `${rawType} Damage`;
+    nonCritRows.push([rowLabel, extraDmg.expr]);
+    damageEntries.push({
+      label: rowLabel,
+      total: extraDmg.total,
+      kind: isConditional ? "conditional" : "additional",
+      isCrit: false,
+      isHealing: false,
+    });
+    if (attack.isCrit && !isConditional) {
+      const extraCrit = rollParsedDamage(extra.formula, {
+        isCritDamage: true,
+        rng,
+      });
+      if (extraCrit.dice.length > 0) {
+        secondaryCritTotal += extraCrit.total;
+        const critLabel = /\bDamage$/i.test(rawType)
+          ? rawType.replace(/\bDamage$/i, "Critical Damage")
+          : `${rawType} Critical Damage`;
+        critRows.push([critLabel, extraCrit.expr]);
+        damageEntries.push({
+          label: critLabel,
+          total: extraCrit.total,
+          kind: "additional",
+          isCrit: true,
+          isHealing: false,
+        });
+      }
+    }
+  }
+
+  const bonusNonCritRows = [];
+  const bonusCritRows = [];
+  let bonusDamageTotal = 0;
+  let bonusCritTotal = 0;
+  const safeSneak = Boolean(w.finesse || isRanged)
+    ? clampInt(sneakAttackDice, 0, 20, 0)
+    : 0;
+  if (safeSneak > 0) {
+    const sneakDmg = rollParsedDamage(`${safeSneak}d6`, { rng });
+    bonusDamageTotal += sneakDmg.total;
+    bonusNonCritRows.push(["Sneak Attack", sneakDmg.expr]);
+    damageEntries.push({
+      label: "Sneak Attack",
+      total: sneakDmg.total,
+      kind: "additional",
+      isCrit: false,
+      isHealing: false,
+    });
+    if (attack.isCrit) {
+      const sneakCrit = rollParsedDamage(`${safeSneak}d6`, {
+        isCritDamage: true,
+        rng,
+      });
+      if (sneakCrit.dice.length > 0) {
+        bonusCritTotal += sneakCrit.total;
+        bonusCritRows.push(["Sneak Attack Critical Damage", sneakCrit.expr]);
+        damageEntries.push({
+          label: "Sneak Attack Critical Damage",
+          total: sneakCrit.total,
+          kind: "additional",
+          isCrit: true,
+          isHealing: false,
+        });
+      }
+    }
+  }
+  if (huntersMarkActive) {
+    const hmDmg = rollParsedDamage("1d6", { rng });
+    bonusDamageTotal += hmDmg.total;
+    bonusNonCritRows.push(["Hunter's Mark", hmDmg.expr]);
+    damageEntries.push({
+      label: "Hunter's Mark",
+      total: hmDmg.total,
+      kind: "additional",
+      isCrit: false,
+      isHealing: false,
+    });
+    if (attack.isCrit) {
+      const hmCrit = rollParsedDamage("1d6", { isCritDamage: true, rng });
+      if (hmCrit.dice.length > 0) {
+        bonusCritTotal += hmCrit.total;
+        bonusCritRows.push(["Hunter's Mark Critical Damage", hmCrit.expr]);
+        damageEntries.push({
+          label: "Hunter's Mark Critical Damage",
+          total: hmCrit.total,
+          kind: "additional",
+          isCrit: true,
+          isHealing: false,
+        });
+      }
+    }
+  }
+  if (hexActive) {
+    const hexDmg = rollParsedDamage("1d6", { rng });
+    bonusDamageTotal += hexDmg.total;
+    bonusNonCritRows.push(["Hex", hexDmg.expr]);
+    damageEntries.push({
+      label: "Hex",
+      total: hexDmg.total,
+      kind: "additional",
+      isCrit: false,
+      isHealing: false,
+    });
+    if (attack.isCrit) {
+      const hexCrit = rollParsedDamage("1d6", { isCritDamage: true, rng });
+      if (hexCrit.dice.length > 0) {
+        bonusCritTotal += hexCrit.total;
+        bonusCritRows.push(["Hex Critical Damage", hexCrit.expr]);
+        damageEntries.push({
+          label: "Hex Critical Damage",
+          total: hexCrit.total,
+          kind: "additional",
+          isCrit: true,
+          isHealing: false,
+        });
+      }
+    }
+  }
+
+  rows.push(...nonCritRows, ...bonusNonCritRows, ...critRows, ...bonusCritRows);
+  const totalsRows = buildBeyond20TotalsRows(damageEntries, { hasAttack: true });
+  rows.push(...totalsRows);
+
+  const macro = assembleDefaultTemplate(whisperMode, cleanName, cleanName, rows);
+
+  return {
+    macro,
+    spellTitle: w.name,
+    cardTitle: cleanName,
+    damageType: dmgType,
+    damageBonus: primaryDmg.flatBonus,
+    damageDice: primaryDmg.dice,
+    damageTotal: primaryDmg.total + secondaryTotal + bonusDamageTotal,
+    critDice: primaryCrit?.dice || [],
+    critTotal: (primaryCrit?.total || 0) + secondaryCritTotal + bonusCritTotal,
+    doubledFaces: [],
+    isSaveOnly: false,
+    isCrit: Boolean(attack.isCrit),
+    attack,
+    bladesongApplied,
+    overrideApplied: overrideDelta > 0,
+    rageApplied: appliedRage > 0,
+    characterName: cleanName,
+  };
+}
+
+/**
+ * Beyond20 `&{template:default}` roll for ANY spell on the normalized full character sheet
+ * across all classes, subclasses, and multiclass builds (2025 core + non-2025 DDB spells).
+ */
+export function rollSheetSpell({
+  spell,
+  stats,
+  abilities = null,
+  primaryWeapon = null,
+  characterName = "Sassette",
+  mode = "normal",
+  bless = false,
+  critThreshold,
+  slotLevel,
+  damageTypeOverride,
+  sortOrbDice = false,
+  bladesongActive = false,
+  pactBladeActive = false,
+  artificerIntActive = false,
+  rageBonus = 0,
+  huntersMarkActive = false,
+  hexActive = false,
+  innateSorceryActive = false,
+  extraDamageBonus = 0,
+  whisperMode = "public",
+  leapNumber = 0,
+  rng = Math.random,
+} = {}) {
+  const safeStats =
+    stats?.spellAttackBonus !== undefined
+      ? stats
+      : computeCharacterStats(stats || {});
+
+  const defaultCastAbility = String(safeStats.spellAbility || "INT").toUpperCase();
+  const spellCastAbility =
+    spell?.castingAbility && VALID_ABILITIES.has(String(spell.castingAbility).toUpperCase())
+      ? String(spell.castingAbility).toUpperCase()
+      : defaultCastAbility;
+  const fallbackCastMod = safeStats.spellMod ?? safeStats.intMod ?? 0;
+  const spellCastMod = getAbilityMod(abilities, spellCastAbility, fallbackCastMod);
+  const usesAlternateCastAbility = Boolean(
+    abilities && spellCastAbility !== defaultCastAbility && getAbilityEntry(abilities, spellCastAbility)
+  );
+  const spellAttackBonusForSpell = isValidNumber(spell?.toHit)
+    ? Number(spell.toHit)
+    : usesAlternateCastAbility
+      ? spellCastMod + (safeStats.pb ?? 2) + (safeStats.focusBonus ?? 0)
+      : safeStats.spellAttackBonus;
+  const baseSaveDCForSpell = isValidNumber(spell?.saveDC)
+    ? Number(spell.saveDC)
+    : usesAlternateCastAbility
+      ? 8 + spellCastMod + (safeStats.pb ?? 2) + (safeStats.focusBonus ?? 0)
+      : safeStats.spellSaveDC;
+  const effectiveCritThreshold = critThreshold ?? safeStats.critThreshold ?? 20;
+
+  if (
+    spell?.builtinId === "fire_bolt" ||
+    spell?.builtinId === "poison_spray" ||
+    spell?.builtinId === "chromatic_orb"
+  ) {
+    const builtinStats =
+      spellAttackBonusForSpell !== safeStats.spellAttackBonus
+        ? { ...safeStats, spellAttackBonus: spellAttackBonusForSpell }
+        : safeStats;
+    return rollSpell({
+      spellId: spell.builtinId,
+      stats: builtinStats,
+      characterName,
+      mode,
+      bless,
+      critThreshold: effectiveCritThreshold,
+      slotLevel: slotLevel ?? spell.level ?? 1,
+      damageType: damageTypeOverride || spell.damageType || "Thunder",
+      sortOrbDice,
+      huntersMarkActive,
+      hexActive,
+      whisperMode,
+      leapNumber,
+      damageBonus:
+        extraDamageBonus !== undefined ? extraDamageBonus : safeStats.damageBonus,
+      rng,
+    });
+  }
+
+  const cleanName = sanitizeTemplateText(characterName) || "Sassette";
+  const baseLevel = clampInt(spell?.level ?? 0, 0, 9, 0);
+  const castLevel =
+    baseLevel === 0 ? 0 : clampInt(slotLevel ?? baseLevel, baseLevel, 9, baseLevel);
+  const upcastLevels = Math.max(0, castLevel - baseLevel);
+  const school = sanitizeTemplateText(spell?.school || "Evocation");
+  const baseSource =
+    baseLevel === 0
+      ? `${school} Cantrip`
+      : `${formatOrdinal(baseLevel)} Level ${school}`;
+  const sourceText =
+    upcastLevels > 0
+      ? `${baseSource} (Cast at ${formatOrdinal(castLevel)} Level)`
+      : baseSource;
+
+  const extraDmg = Math.trunc(Number(extraDamageBonus) || 0);
+  const dmgType = sanitizeTemplateText(
+    damageTypeOverride || spell?.damageType || "Force"
+  );
+  const spellName = sanitizeTemplateText(spell?.name || "Spell");
+  const rows = [["Source", sourceText]];
+  const cleanedRange = cleanRangeText(spell?.range || "");
+  if (cleanedRange) rows.push(["Range", sanitizeTemplateText(cleanedRange)]);
+  if (upcastLevels > 0) rows.push(["Cast at", `${formatOrdinal(castLevel)} Level`]);
+
+  // 1. 2025 True Strike (spellcasting ability weapon attack + scaling Radiant cantrip dice)
+  if (spell?.rollKind === "true_strike_2025") {
+    const attack = rollAttack({
+      mode,
+      attackBonus: spellAttackBonusForSpell,
+      bless,
+      critThreshold: effectiveCritThreshold,
+      rng,
+    });
+    const weaponBase = parseDiceFormula(primaryWeapon?.damageFormula || "1d8");
+    const baseDieFormula =
+      weaponBase.terms.length > 0
+        ? weaponBase.terms.map((t) => `${t.count}d${t.sides}`).join(" + ")
+        : "1d8";
+    const extraD6 = Math.max(0, safeStats.cantripDice - 1);
+    const modSign = spellCastMod >= 0 ? "+" : "-";
+    const totalFormula =
+      extraD6 > 0
+        ? `${baseDieFormula} + ${extraD6}d6 ${modSign} ${Math.abs(spellCastMod)}`
+        : `${baseDieFormula} ${modSign} ${Math.abs(spellCastMod)}`;
+
+    const dmg = rollParsedDamage(totalFormula, { extraBonus: extraDmg, rng });
+    const crit = attack.isCrit
+      ? rollParsedDamage(totalFormula, { isCritDamage: true, rng })
+      : null;
+
+    rows.push([spellName, attack.attackRowExpr]);
+    rows.push(["Radiant Damage", dmg.expr]);
+    if (crit && crit.dice.length > 0) {
+      rows.push(["Radiant Critical Damage", crit.expr]);
+    }
+    const { bonusDamageTotal, bonusCritTotal } = appendBonusDamageRows(rows, {
+      isCrit: Boolean(attack.isCrit),
+      huntersMarkActive,
+      hexActive,
+      rng,
+    });
+    const macro = assembleDefaultTemplate(whisperMode, cleanName, cleanName, rows);
+    return {
+      macro,
+      spellTitle: spellName,
+      cardTitle: cleanName,
+      damageType: "Radiant",
+      damageBonus: dmg.flatBonus,
+      damageDice: dmg.dice,
+      damageTotal: dmg.total + bonusDamageTotal,
+      critDice: crit?.dice || [],
+      critTotal: (crit?.total || 0) + bonusCritTotal,
+      doubledFaces: [],
+      isSaveOnly: false,
+      isCrit: Boolean(attack.isCrit),
+      attack,
+      characterName: cleanName,
+    };
+  }
+
+  // 2. Non-2025 DDB Blade Cantrips (Booming Blade / Green-Flame Blade)
+  if (spell?.rollKind === "blade_cantrip") {
+    const w = primaryWeapon || {
+      name: "Rapier",
+      toHit: spellCastMod + safeStats.pb,
+      damageFormula: `1d8 + ${spellCastMod}`,
+      damageType: "Piercing",
+      abilityMod: spellCastMod,
+      usesInt: true,
+      usesOverrideAbility: true,
+      twoHanded: false,
+      proficient: true,
+    };
+    const baseAbilityMod = isValidNumber(w.abilityMod)
+      ? Number(w.abilityMod)
+      : 0;
+    const intMod = getAbilityMod(abilities, "INT", safeStats.intMod ?? 0);
+    const chaMod = getAbilityMod(
+      abilities,
+      "CHA",
+      safeStats.spellAbility === "CHA" ? safeStats.spellMod ?? 0 : 0
+    );
+    let overrideMod = baseAbilityMod;
+    if (!w.usesOverrideAbility && !w.usesInt) {
+      if (bladesongActive && w.proficient !== false && !w.twoHanded && intMod > overrideMod) {
+        overrideMod = intMod;
+      }
+      if (pactBladeActive && chaMod > overrideMod) {
+        overrideMod = chaMod;
+      }
+      if (artificerIntActive && intMod > overrideMod) {
+        overrideMod = intMod;
+      }
+    }
+    const overrideDelta = Math.max(0, overrideMod - baseAbilityMod);
+    const appliedRage = clampInt(rageBonus, 0, 10, 0);
+    const toHit = Math.trunc(Number(w.toHit) || 0) + overrideDelta;
+    const attack = rollAttack({
+      mode,
+      attackBonus: toHit,
+      bless,
+      critThreshold: effectiveCritThreshold,
+      rng,
+    });
+
+    const weaponDmg = rollParsedDamage(w.damageFormula || "1d8", {
+      extraBonus: extraDmg + overrideDelta + appliedRage,
+      rng,
+    });
+    const weaponCrit = attack.isCrit
+      ? rollParsedDamage(w.damageFormula || "1d8", { isCritDamage: true, rng })
+      : null;
+
+    const bonusD8Count = Math.max(0, safeStats.cantripDice - 1);
+    const bladeType = sanitizeTemplateText(spell.bladeDamageType || "Thunder");
+    const onHitBonusDmg =
+      bonusD8Count > 0
+        ? rollParsedDamage(`${bonusD8Count}d8`, { rng })
+        : null;
+    const onHitBonusCrit =
+      attack.isCrit && bonusD8Count > 0
+        ? rollParsedDamage(`${bonusD8Count}d8`, { isCritDamage: true, rng })
+        : null;
+
+    const riderFormula = spell.riderAddsSpellMod
+      ? bonusD8Count > 0
+        ? `${bonusD8Count}d8 + ${Math.max(0, spellCastMod)}`
+        : `${Math.max(1, spellCastMod)}`
+      : `${safeStats.cantripDice}d8`;
+    const riderDmg = rollParsedDamage(riderFormula, { rng });
+
+    const weaponType = sanitizeTemplateText(w.damageType || "Piercing");
+    rows.push([spellName, attack.attackRowExpr]);
+    rows.push([`${weaponType} Damage`, weaponDmg.expr]);
+    if (weaponCrit && weaponCrit.dice.length > 0) {
+      rows.push([`${weaponType} Critical Damage`, weaponCrit.expr]);
+    }
+    if (onHitBonusDmg) {
+      rows.push([`${bladeType} Damage`, onHitBonusDmg.expr]);
+      if (onHitBonusCrit && onHitBonusCrit.dice.length > 0) {
+        rows.push([`${bladeType} Critical Damage`, onHitBonusCrit.expr]);
+      }
+    }
+    rows.push([sanitizeTemplateText(spell.riderLabel || `${bladeType} Rider`), riderDmg.expr]);
+    const { bonusDamageTotal, bonusCritTotal } = appendBonusDamageRows(rows, {
+      isCrit: Boolean(attack.isCrit),
+      huntersMarkActive,
+      hexActive,
+      rng,
+    });
+
+    const macro = assembleDefaultTemplate(whisperMode, cleanName, cleanName, rows);
+    return {
+      macro,
+      spellTitle: `${spellName} (${w.name})`,
+      cardTitle: cleanName,
+      damageType: `${weaponType}/${bladeType}`,
+      damageBonus: weaponDmg.flatBonus,
+      damageDice: [...weaponDmg.dice, ...(onHitBonusDmg?.dice || [])],
+      damageTotal: weaponDmg.total + (onHitBonusDmg?.total || 0) + bonusDamageTotal,
+      critDice: [...(weaponCrit?.dice || []), ...(onHitBonusCrit?.dice || [])],
+      critTotal: (weaponCrit?.total || 0) + (onHitBonusCrit?.total || 0) + bonusCritTotal,
+      doubledFaces: [],
+      isSaveOnly: false,
+      isCrit: Boolean(attack.isCrit),
+      attack,
+      characterName: cleanName,
+    };
+  }
+
+  // Compute scaled damage/healing formula for standard attack/save/heal spells
+  const scaledFormula = spell?.damageFormula
+    ? scaleDiceFormula(spell.damageFormula, {
+        cantripDice: safeStats.cantripDice,
+        scalesWithCantrip: Boolean(spell.scalesWithCantrip && baseLevel === 0),
+        upcastLevels,
+        upcastDie: spell.upcastDie || "",
+        upcastFlat: spell.upcastFlat || 0,
+      })
+    : "";
+
+  // 3. Spell Attack
+  if (spell?.rollKind === "attack") {
+    const attack = rollAttack({
+      mode,
+      attackBonus: spellAttackBonusForSpell,
+      bless,
+      critThreshold: effectiveCritThreshold,
+      rng,
+    });
+    rows.push([spellName, attack.attackRowExpr]);
+
+    let dmg = { expr: "", total: 0, dice: [], flatBonus: 0 };
+    let crit = null;
+    if (scaledFormula) {
+      const modAdd = extraDmg + (spell.addSpellMod ? spellCastMod : 0);
+      dmg = rollParsedDamage(scaledFormula, { extraBonus: modAdd, rng });
+      rows.push([`${dmgType} Damage`, dmg.expr]);
+      if (attack.isCrit) {
+        crit = rollParsedDamage(scaledFormula, { isCritDamage: true, rng });
+        if (crit.dice.length > 0) {
+          rows.push([`${dmgType} Critical Damage`, crit.expr]);
+        }
+      }
+    }
+
+    if (spell.secondaryDamageFormula) {
+      const secScaled = scaleDiceFormula(spell.secondaryDamageFormula, {
+        upcastLevels,
+        upcastDie: spell.upcastSecondaryDie || "",
+      });
+      const secType = sanitizeTemplateText(spell.secondaryDamageType || "Bonus");
+      const secDmg = rollParsedDamage(secScaled, { rng });
+      rows.push([`${secType} Damage`, secDmg.expr]);
+    }
+
+    const { bonusDamageTotal, bonusCritTotal } = appendBonusDamageRows(rows, {
+      isCrit: Boolean(attack.isCrit),
+      huntersMarkActive,
+      hexActive,
+      rng,
+    });
+
+    const macro = assembleDefaultTemplate(whisperMode, cleanName, cleanName, rows);
+    return {
+      macro,
+      spellTitle:
+        upcastLevels > 0 ? `${spellName} (Slot ${castLevel})` : spellName,
+      cardTitle: cleanName,
+      damageType: dmgType,
+      damageBonus: dmg.flatBonus,
+      damageDice: dmg.dice,
+      damageTotal: dmg.total + bonusDamageTotal,
+      critDice: crit?.dice || [],
+      critTotal: (crit?.total || 0) + bonusCritTotal,
+      doubledFaces: [],
+      isSaveOnly: false,
+      isCrit: Boolean(attack.isCrit),
+      attack,
+      characterName: cleanName,
+    };
+  }
+
+  // 4. Saving Throw Spell / Auto-Damage / Healing / Utility Spell Card
+  const cardTitle = `${spellName} (${cleanName})`;
+  if (spell?.rollKind === "save") {
+    const dc = baseSaveDCForSpell + (innateSorceryActive ? 1 : 0);
+    const ability = sanitizeTemplateText(spell.saveAbility || "Dexterity");
+    rows.push(["Save", `${ability} DC ${dc}`]);
+  }
+
+  let dmg = { expr: "", total: 0, dice: [], flatBonus: 0 };
+  if (scaledFormula) {
+    const modAdd = extraDmg + (spell.addSpellMod ? spellCastMod : 0);
+    dmg = rollParsedDamage(scaledFormula, { extraBonus: modAdd, rng });
+    const rowLabel =
+      spell.rollKind === "heal" ? "Healing" : `${dmgType} Damage`;
+    rows.push([rowLabel, dmg.expr]);
+  } else {
+    // Beyond20 rollSpellCard: only Source + Description on utility spell cards
+    const utilityRows = [["Source", sourceText]];
+    if (spell?.description) {
+      const desc = sanitizeTemplateText(spell.description).slice(0, 260);
+      utilityRows.push(["Description", desc]);
+    }
+    const macro = assembleDefaultTemplate(whisperMode, cleanName, cardTitle, utilityRows);
+    return {
+      macro,
+      spellTitle:
+        upcastLevels > 0 ? `${spellName} (Slot ${castLevel})` : spellName,
+      cardTitle,
+      damageType: "",
+      damageBonus: 0,
+      damageDice: [],
+      damageTotal: 0,
+      critDice: [],
+      critTotal: 0,
+      doubledFaces: [],
+      isSaveOnly: false,
+      isCrit: false,
+      attack: null,
+      stats: safeStats,
+      characterName: cleanName,
+    };
+  }
+
+  const macro = assembleDefaultTemplate(whisperMode, cleanName, cardTitle, rows);
+  return {
+    macro,
+    spellTitle:
+      upcastLevels > 0 ? `${spellName} (Slot ${castLevel})` : spellName,
+    cardTitle,
+    damageType: spell?.rollKind === "heal" ? "Healing" : dmgType,
+    damageBonus: dmg.flatBonus,
+    damageDice: dmg.dice,
+    damageTotal: dmg.total,
+    critDice: [],
+    critTotal: 0,
+    doubledFaces: [],
+    isSaveOnly: spell?.rollKind === "save",
+    isCrit: false,
+    attack: null,
+    stats: safeStats,
+    characterName: cleanName,
+  };
+}
+
+/**
+ * Beyond20 `&{template:default}` roll/post for Class Features, Species Traits, and Feats.
+ */
+export function rollSheetFeature({
+  feature,
+  characterName = "Sassette",
+  extraDamageBonus = 0,
+  whisperMode = "public",
+  rng = Math.random,
+} = {}) {
+  const cleanName = sanitizeTemplateText(characterName) || "Sassette";
+  const featName = sanitizeTemplateText(feature?.name || "Feature");
+  const cardTitle = `${featName} (${cleanName})`;
+  const rows = [];
+
+  if (feature?.source) {
+    rows.push(["Source", sanitizeTemplateText(feature.source)]);
+  }
+  let rolled = null;
+  if (feature?.diceFormula) {
+    rolled = rollParsedDamage(feature.diceFormula, {
+      extraBonus: extraDamageBonus,
+      rng,
+    });
+    rows.push(["Roll", rolled.expr]);
+  }
+  if (feature?.description) {
+    rows.push([
+      "Description",
+      sanitizeTemplateText(feature.description).slice(0, 280),
+    ]);
+  }
+
+  const macro = assembleDefaultTemplate(whisperMode, cleanName, cardTitle, rows);
+  return {
+    macro,
+    spellTitle: featName,
+    cardTitle,
+    damageType: rolled ? "Roll" : "",
+    damageBonus: rolled?.flatBonus || 0,
+    damageDice: rolled?.dice || [],
+    damageTotal: rolled?.total || 0,
+    critDice: [],
+    critTotal: 0,
+    doubledFaces: [],
+    isSaveOnly: false,
+    isCrit: false,
+    attack: null,
+    characterName: cleanName,
+  };
+}
+
+/**
+ * Parses a Roll20 `&{template:default}` macro into `{ prefix, fields, suffix }`
+ * using balanced bracket/brace scanning so single `{[[ ... ]]}` inside values never break parsing.
+ */
+export function parseDefaultTemplateMacro(rawMacro) {
+  if (typeof rawMacro !== "string") return null;
+  const tplToken = "&{template:default}";
+  const idx = rawMacro.indexOf(tplToken);
+  if (idx === -1) return null;
+
+  const prefix = rawMacro.slice(0, idx);
+  const fields = [];
+  let pos = idx + tplToken.length;
+  let lastEnd = pos;
+  const len = rawMacro.length;
+
+  while (pos < len) {
+    const start = rawMacro.indexOf("{{", pos);
+    if (start === -1) break;
+    const eq = rawMacro.indexOf("=", start + 2);
+    if (eq === -1) return null;
+    const key = rawMacro.slice(start + 2, eq).trim();
+
+    let cur = eq + 1;
+    let sqDepth = 0;
+    let cuDepth = 0;
+    let foundEnd = -1;
+    while (cur < len) {
+      const ch = rawMacro[cur];
+      if (ch === "[") sqDepth++;
+      else if (ch === "]" && sqDepth > 0) sqDepth--;
+      else if (ch === "{") cuDepth++;
+      else if (ch === "}") {
+        if (sqDepth === 0 && cuDepth === 0 && rawMacro[cur + 1] === "}") {
+          foundEnd = cur;
+          break;
+        }
+        if (cuDepth > 0) cuDepth--;
+      }
+      cur++;
+    }
+    if (foundEnd === -1) return null;
+
+    const value = rawMacro.slice(eq + 1, foundEnd).trim();
+    fields.push({ key, value });
+    pos = foundEnd + 2;
+    lastEnd = pos;
+  }
+
+  if (fields.length === 0) return null;
+  const suffix = rawMacro.slice(lastEnd);
+  return { prefix, fields, suffix };
+}
+
+function splitTopLevelPipes(str) {
+  const parts = [];
+  let cur = "";
+  let sq = 0;
+  let cu = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === "[") sq++;
+    else if (ch === "]" && sq > 0) sq--;
+    else if (ch === "{") cu++;
+    else if (ch === "}" && cu > 0) cu--;
+    else if (ch === "|" && sq === 0 && cu === 0) {
+      parts.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim() || parts.length > 0) parts.push(cur.trim());
+  return parts;
+}
+
+function parseInlineRollBox(boxStr) {
+  const raw = String(boxStr || "").trim();
+  if (!raw) return null;
+  let innerStr = raw;
+  let standout = false;
+  if (innerStr.startsWith("{") && innerStr.endsWith("}")) {
+    standout = true;
+    innerStr = innerStr.slice(1, -1).trim();
+  }
+  if (!innerStr.startsWith("[[") || !innerStr.endsWith("]]")) return null;
+  const body = innerStr.slice(2, -2).trim();
+
+  const openBr = body.indexOf("[");
+  if (openBr === -1) return null;
+  let depth = 0;
+  let closeBr = -1;
+  for (let i = openBr; i < body.length; i++) {
+    if (body[i] === "[") depth++;
+    else if (body[i] === "]") {
+      depth--;
+      if (depth === 0) {
+        closeBr = i;
+        break;
+      }
+    }
+  }
+  if (closeBr === -1) return null;
+
+  const formula = body.slice(openBr + 1, closeBr).trim();
+  const after = body.slice(closeBr + 1);
+  const eqIdx = after.indexOf("=");
+  const breakdown = eqIdx !== -1 ? after.slice(eqIdx + 1).trim() : "";
+
+  return { standout, formula, breakdown, raw };
+}
+
+function parseD20FormulaParts(formula) {
+  const cleaned = String(formula || "")
+    .replace(/[−–]/g, "-")
+    .replace(/\s+/g, "");
+  const rest = cleaned.replace(/^1?d20(?:ro<=?\d+|cs>?\d+|cf<?\d+)*/i, "");
+  const extraDice = [];
+  let flatBonus = 0;
+
+  const tokenRe = /([+-])(?:(\d*)d(\d+)|(\d+))/gi;
+  let match;
+  while ((match = tokenRe.exec(rest)) !== null) {
+    const sign = match[1] === "-" ? -1 : 1;
+    if (match[3]) {
+      const count = clampInt(match[2] ? parseInt(match[2], 10) : 1, 1, 20, 1);
+      const sides = clampInt(parseInt(match[3], 10), 2, 100, 4);
+      extraDice.push({ sign, count, sides });
+    } else if (match[4]) {
+      flatBonus += sign * parseInt(match[4], 10);
+    }
+  }
+
+  return { flatBonus, extraDice };
+}
+
+function formatCustomD20Box(dieVal, flatBonus, rolledExtras, standout) {
+  let formula = "1d20";
+  let parts = `(${dieVal})`;
+  let total = dieVal + flatBonus;
+
+  if (flatBonus > 0) {
+    formula += ` + ${flatBonus}`;
+    parts += ` + ${flatBonus}`;
+  } else if (flatBonus < 0) {
+    formula += ` - ${-flatBonus}`;
+    parts += ` - ${-flatBonus}`;
+  }
+
+  for (const ex of rolledExtras) {
+    const op = ex.sign < 0 ? " - " : " + ";
+    formula += `${op}${ex.count}d${ex.sides}`;
+    parts += `${op}(${ex.dice.join(" + ")})`;
+    total += ex.sign * ex.dice.reduce((s, d) => s + d, 0);
+  }
+
+  const prefix = standout ? "{" : "";
+  const suffix = standout ? "}" : "";
+  return {
+    total,
+    expr: `${prefix}[[ ${total} [${formula}] = ${parts}]]${suffix}`,
+  };
+}
+
+function toBeyond20CritLabel(damageKey) {
+  const key = String(damageKey || "").trim();
+  const suffixMatch = key.match(/\s*\((\d+)\)$/);
+  const dupSuffix = suffixMatch ? ` (${suffixMatch[1]})` : "";
+  const base = suffixMatch ? key.slice(0, suffixMatch.index).trim() : key;
+  if (/\bCritical Damage$/i.test(base)) return key;
+  if (/\bDamage$/i.test(base)) {
+    return `${base.replace(/\bDamage$/i, "Critical Damage")}${dupSuffix}`;
+  }
+  return `${base} Critical Damage${dupSuffix}`;
+}
+
+/**
+ * Intercepts & rewrites an outgoing Beyond20 `&{template:default}` Roll20 chat macro
+ * using REROLL's exact dice rules:
+ * - Attacks: Best of 2 d20 (`rollD20`), single-die display, kept `{box}` first, active Crit mode
+ *   support (automatically generating or stripping `<Type> Critical Damage` rows).
+ * - Saves, Checks, Skills & Initiative: Best of 3 d20 (`rollCheckD20`), single-die display,
+ *   Crit mode support, and updated `[[total &{tracker}]]` on Initiative.
+ * - Damage & Healing: Uncapped Best of 3 per nominal die (`rollParsedDamage`), Chromatic Orb
+ *   100% guaranteed doubles, and recalculated Beyond20 `Totals` rows.
+ */
+export function transformBeyond20Macro(
+  rawMacro,
+  { mode = "normal", critThreshold = 20, sortOrbDice = false, rng = Math.random } = {}
+) {
+  if (
+    typeof rawMacro !== "string" ||
+    !rawMacro.includes("&{template:default}") ||
+    !/\[\[\s*-?\d+/.test(rawMacro)
+  ) {
+    return { macro: rawMacro, transformed: false };
+  }
+
+  const parsed = parseDefaultTemplateMacro(rawMacro);
+  if (!parsed) return { macro: rawMacro, transformed: false };
+
+  let hadTotals = false;
+  const workingFields = [];
+  for (const f of parsed.fields) {
+    if (f.key === "Totals" || /^Total\s+/i.test(f.key)) {
+      hadTotals = true;
+      continue;
+    }
+    workingFields.push(f);
+  }
+
+  const nameField = workingFields.find((f) => f.key.toLowerCase() === "name");
+  const nameVal = nameField?.value || "";
+  const d20Idx = workingFields.findIndex((f) =>
+    /\[\[\s*-?\d+(?:\s*\+\s*1d0cs>[01]cf>[01])?\s*\[1?d20\b/i.test(f.value)
+  );
+
+  const isCheckLikeKey =
+    /\b(?:Save|Saving Throw|Initiative|Acrobatics|Animal Handling|Arcana|Athletics|Deception|History|Insight|Intimidation|Investigation|Medicine|Nature|Perception|Performance|Persuasion|Religion|Sleight of Hand|Stealth|Survival|Strength|Dexterity|Constitution|Intelligence|Wisdom|Charisma)\b|\([+-]\s*\d+\)\s*$/i;
+  const hasAttackContext = workingFields.some(
+    (f, i) =>
+      i !== d20Idx &&
+      f.key.toLowerCase() !== "name" &&
+      /\b(?:Damage|Healing|Source|Range|Roll Damages|Save|Sneak Attack|Hex|Hunter's Mark)\b/i.test(
+        f.key
+      )
+  );
+
+  const cardKind =
+    d20Idx !== -1
+      ? !hasAttackContext && isCheckLikeKey.test(workingFields[d20Idx].key)
+        ? "check"
+        : "attack"
+      : "damage_or_card";
+
+  let didTransform = false;
+  let isCrit = false;
+  let winningTotal = null;
+
+  // 1. Re-roll d20 row (attacks = Best of 2, saves/checks/skills/initiative = Best of 3)
+  if (d20Idx !== -1) {
+    const d20Field = workingFields[d20Idx];
+    const origBoxes = splitTopLevelPipes(d20Field.value)
+      .map(parseInlineRollBox)
+      .filter(Boolean);
+
+    if (origBoxes.length > 0 && /^1?d20\b/i.test(origBoxes[0].formula)) {
+      const { flatBonus, extraDice } = parseD20FormulaParts(origBoxes[0].formula);
+      const d20Roller = cardKind === "check" ? rollCheckD20 : rollD20;
+      const thresh =
+        cardKind === "attack" ? clampInt(critThreshold, 18, 20, 20) : 20;
+
+      let effectiveMode = mode && mode !== "normal" ? mode : "normal";
+      if (effectiveMode === "normal") {
+        if (origBoxes.length >= 3) {
+          effectiveMode = "elven";
+        } else if (origBoxes.length === 2) {
+          if (origBoxes[0].standout && origBoxes[1].standout) {
+            effectiveMode = "roll_twice";
+          } else {
+            const d0 = parseInt((origBoxes[0].breakdown.match(/\((\d+)\)/) || [])[1] || "10", 10);
+            const d1 = parseInt((origBoxes[1].breakdown.match(/\((\d+)\)/) || [])[1] || "10", 10);
+            const keptDie = origBoxes[0].standout ? d0 : d1;
+            const droppedDie = origBoxes[0].standout ? d1 : d0;
+            effectiveMode = keptDie < droppedDie ? "disadvantage" : "advantage";
+          }
+        } else {
+          effectiveMode = "normal";
+        }
+      }
+
+      const rolledExtras = extraDice.map((ex) => ({
+        ...ex,
+        dice: Array.from({ length: ex.count }, () => rollDamageDie(ex.sides, rng)),
+      }));
+
+      let rawEntries = [];
+      switch (effectiveMode) {
+        case "roll_twice": {
+          rawEntries = [
+            { die: d20Roller(rng), discarded: false },
+            { die: d20Roller(rng), discarded: false },
+          ];
+          break;
+        }
+        case "advantage": {
+          const pair = [d20Roller(rng), d20Roller(rng)].sort((a, b) => b - a);
+          rawEntries = [
+            { die: pair[0], discarded: false },
+            { die: pair[1], discarded: true },
+          ];
+          break;
+        }
+        case "elven":
+        case "elven2": {
+          const dice = [d20Roller(rng), d20Roller(rng), d20Roller(rng)].sort(
+            (a, b) => b - a
+          );
+          rawEntries = dice.map((d, i) => ({ die: d, discarded: i !== 0 }));
+          break;
+        }
+        case "disadvantage": {
+          const pair = [d20Roller(rng), d20Roller(rng)].sort((a, b) => a - b);
+          rawEntries = [
+            { die: pair[0], discarded: false },
+            { die: pair[1], discarded: true },
+          ];
+          break;
+        }
+        case "crit1": {
+          rawEntries = [{ die: 20, discarded: false }];
+          break;
+        }
+        case "crit2": {
+          const other = Math.min(thresh - 1, d20Roller(rng));
+          rawEntries = [
+            { die: 20, discarded: false },
+            { die: other, discarded: true },
+          ];
+          break;
+        }
+        case "crit_twice": {
+          const other = Math.min(thresh - 1, d20Roller(rng));
+          rawEntries = [
+            { die: 20, discarded: false },
+            { die: other, discarded: false },
+          ];
+          break;
+        }
+        default: {
+          rawEntries = [{ die: d20Roller(rng), discarded: false }];
+        }
+      }
+
+      const formattedBoxes = rawEntries.map((r) => {
+        const box = formatCustomD20Box(r.die, flatBonus, rolledExtras, !r.discarded);
+        return { ...r, total: box.total, expr: box.expr };
+      });
+      const activeBoxes = formattedBoxes.filter((b) => !b.discarded);
+      const winningBox =
+        effectiveMode === "disadvantage"
+          ? activeBoxes.reduce((min, b) => (b.die < min.die ? b : min), activeBoxes[0])
+          : activeBoxes.reduce((max, b) => (b.die > max.die ? b : max), activeBoxes[0]);
+      winningTotal = winningBox.total;
+      isCrit = cardKind === "attack" && activeBoxes.some((b) => b.die >= thresh);
+      workingFields[d20Idx] = {
+        key: d20Field.key,
+        value: formattedBoxes.map((b) => b.expr).join(" | "),
+      };
+      didTransform = true;
+    }
+  }
+
+  // 2. Re-roll non-crit damage/healing rows, reconcile critical damage rows, and rebuild Totals
+  const isChromaticOrb =
+    /chromatic orb/i.test(nameVal) ||
+    workingFields.some((f) => /chromatic orb/i.test(f.key));
+
+  const headerAndMetaFields = [];
+  const nonCritDamageFields = [];
+  const incomingCritFields = [];
+  const damageEntries = [];
+  const seenOtherDamages = {};
+  let sawFirstDamage = false;
+
+  for (let i = 0; i < workingFields.length; i++) {
+    const f = workingFields[i];
+    if (i === d20Idx || f.key.toLowerCase() === "name") {
+      headerAndMetaFields.push(f);
+      continue;
+    }
+
+    const box = parseInlineRollBox(f.value);
+    const isCritRow = /\bCritical\b/i.test(f.key);
+    const isHealingRow = /\b(?:Healing|Temp HP)\b/i.test(f.key);
+    const isDamageRow =
+      !isCritRow &&
+      Boolean(box) &&
+      (isHealingRow ||
+        /\b(?:Damage|Sneak Attack|Hex|Hunter's Mark|Rage|Smite|Rider|Roll)\b/i.test(f.key));
+
+    if (isCritRow && box) {
+      incomingCritFields.push({ field: f, box });
+      continue;
+    }
+
+    if (isDamageRow && box) {
+      const parsedFormula = parseDiceFormula(box.formula);
+      let newExpr = f.value;
+      let newTotal = 0;
+      if (parsedFormula.terms.length > 0) {
+        const useOrbDoubles =
+          isChromaticOrb &&
+          !isHealingRow &&
+          parsedFormula.terms[0].sides === 8 &&
+          parsedFormula.terms[0].count >= 3;
+        const rolled = rollParsedDamage(box.formula, {
+          guaranteedDoubles: useOrbDoubles,
+          sortDice: useOrbDoubles && Boolean(sortOrbDice),
+          rng,
+        });
+        newExpr = rolled.expr;
+        newTotal = rolled.total;
+        didTransform = true;
+      } else {
+        const mTotal = f.value.match(/\[\[\s*(-?\d+)/);
+        newTotal = mTotal ? parseInt(mTotal[1], 10) : parsedFormula.flatBonus;
+      }
+
+      let kind = "additional";
+      if (isHealingRow) {
+        kind = "healing";
+      } else if (/\(2-Hand\)/i.test(f.key)) {
+        kind = "versatile";
+      } else if (!sawFirstDamage || /\(1-Hand\)/i.test(f.key)) {
+        kind = "regular";
+        sawFirstDamage = true;
+      } else {
+        const isParen =
+          f.key.includes("(") &&
+          f.key.includes(")") &&
+          !/\(\d+\)$/.test(f.key) &&
+          !/\((?:1-Hand|2-Hand|Full HP|Missing HP)\)/i.test(f.key);
+        if (isParen) {
+          const baseType = f.key.split("(")[0].trim().toLowerCase();
+          if (seenOtherDamages[baseType]) {
+            kind = "conditional";
+          }
+          seenOtherDamages[baseType] = true;
+        }
+      }
+
+      nonCritDamageFields.push({
+        key: f.key,
+        value: newExpr,
+        formula: box.formula,
+        hasDice: parsedFormula.terms.length > 0,
+        kind,
+        isHealing: isHealingRow,
+      });
+      damageEntries.push({
+        label: f.key,
+        total: newTotal,
+        kind,
+        isCrit: false,
+        isHealing: isHealingRow,
+      });
+      continue;
+    }
+
+    // Other non-damage field: still re-roll any standalone inline dice expression inside it (e.g. feature/hit-dice roll)
+    if (box) {
+      const parsedFormula = parseDiceFormula(box.formula);
+      if (parsedFormula.terms.length > 0) {
+        const rolled = rollParsedDamage(box.formula, { rng });
+        headerAndMetaFields.push({ key: f.key, value: rolled.expr });
+        didTransform = true;
+        continue;
+      }
+    }
+    headerAndMetaFields.push(f);
+  }
+
+  // Reconcile Critical Damage rows
+  const finalCritFields = [];
+  if (cardKind === "attack") {
+    if (isCrit) {
+      if (incomingCritFields.length > 0) {
+        let sawFirstCrit = false;
+        for (const { field, box } of incomingCritFields) {
+          const parsedFormula = parseDiceFormula(box.formula);
+          if (parsedFormula.terms.length > 0) {
+            const rolled = rollParsedDamage(box.formula, { isCritDamage: true, rng });
+            let kind = "additional";
+            if (/\(2-Hand\)/i.test(field.key)) kind = "versatile";
+            else if (!sawFirstCrit || /\(1-Hand\)/i.test(field.key)) {
+              kind = "regular";
+              sawFirstCrit = true;
+            }
+            finalCritFields.push({ key: field.key, value: rolled.expr });
+            damageEntries.push({
+              label: field.key,
+              total: rolled.total,
+              kind,
+              isCrit: true,
+              isHealing: false,
+            });
+            didTransform = true;
+          }
+        }
+      } else {
+        for (const dmg of nonCritDamageFields) {
+          if (dmg.isHealing || dmg.kind === "conditional" || !dmg.hasDice) continue;
+          const rolled = rollParsedDamage(dmg.formula, { isCritDamage: true, rng });
+          if (rolled.dice.length > 0) {
+            const critKey = toBeyond20CritLabel(dmg.key);
+            finalCritFields.push({ key: critKey, value: rolled.expr });
+            damageEntries.push({
+              label: critKey,
+              total: rolled.total,
+              kind: dmg.kind,
+              isCrit: true,
+              isHealing: false,
+            });
+            didTransform = true;
+          }
+        }
+      }
+    } else if (incomingCritFields.length > 0) {
+      // Dropped stale critical damage rows because transformed attack is not a crit
+      didTransform = true;
+    }
+  } else if (incomingCritFields.length > 0) {
+    // Damage-only crit card without d20 row: re-roll its crit rows
+    let sawFirstCrit = false;
+    for (const { field, box } of incomingCritFields) {
+      const parsedFormula = parseDiceFormula(box.formula);
+      if (parsedFormula.terms.length > 0) {
+        const rolled = rollParsedDamage(box.formula, { isCritDamage: true, rng });
+        let kind = "additional";
+        if (/\(2-Hand\)/i.test(field.key)) kind = "versatile";
+        else if (!sawFirstCrit || /\(1-Hand\)/i.test(field.key)) {
+          kind = "regular";
+          sawFirstCrit = true;
+        }
+        finalCritFields.push({ key: field.key, value: rolled.expr });
+        damageEntries.push({
+          label: field.key,
+          total: rolled.total,
+          kind,
+          isCrit: true,
+          isHealing: false,
+        });
+        didTransform = true;
+      }
+    }
+  }
+
+  if (!didTransform) {
+    return { macro: rawMacro, transformed: false, isCrit, cardKind };
+  }
+
+  const totalsRows = buildBeyond20TotalsRows(damageEntries, {
+    hasAttack: cardKind === "attack",
+    forceTotals: hadTotals,
+  });
+
+  const outRows = [
+    ...headerAndMetaFields.map((f) => [f.key, f.value]),
+    ...nonCritDamageFields.map((f) => [f.key, f.value]),
+    ...finalCritFields.map((f) => [f.key, f.value]),
+    ...totalsRows,
+  ];
+
+  let outSuffix = parsed.suffix;
+  if (winningTotal !== null && /&\{tracker\}/i.test(outSuffix)) {
+    outSuffix = outSuffix.replace(
+      /\[\[\s*-?\d+\s*&\{tracker\}\s*\]\]/i,
+      `[[${winningTotal} &{tracker}]]`
+    );
+  }
+
+  const parts = [`${parsed.prefix}&{template:default}`];
+  const usedKeys = new Set();
+  for (const [k, v] of outRows) {
+    const baseKey = sanitizeTemplateText(k);
+    let finalKey = baseKey;
+    if (usedKeys.has(finalKey)) {
+      let n = 2;
+      while (usedKeys.has(`${baseKey} (${n})`)) n++;
+      finalKey = `${baseKey} (${n})`;
+    }
+    usedKeys.add(finalKey);
+    parts.push(`{{${finalKey}=${v}}}`);
+  }
+  const macro = `${parts.join(" ")}${outSuffix}`.replace(/[\r\n]+/g, " ").trim();
+
+  return {
+    macro,
+    transformed: true,
+    isCrit,
+    cardKind,
+    winningTotal,
+  };
+}
