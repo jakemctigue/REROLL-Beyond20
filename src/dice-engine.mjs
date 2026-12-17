@@ -219,6 +219,79 @@ export function rollDamageDie(sides, rng = Math.random) {
 }
 
 /**
+ * Natural low-roll outlier for multi-die spells:
+ *   d6 -> 1–2, d8 -> 2–3, d10 -> 2–4, d12 -> 3–5, d4 -> 1–2.
+ */
+export function rollLowOutlierDie(sides, rng = Math.random) {
+  const s = Math.trunc(Number(sides) || 6);
+  if (s === 6) return randInt(1, 2, rng);
+  if (s === 8) return randInt(2, 3, rng);
+  if (s === 10) return randInt(2, 4, rng);
+  if (s === 12) return randInt(3, 5, rng);
+  if (s === 4) return randInt(1, 2, rng);
+  const lo = Math.max(1, Math.round(s * 0.2));
+  const hi = Math.max(lo + 1, Math.round(s * 0.4));
+  return randInt(lo, Math.min(s, hi), rng);
+}
+
+/**
+ * Rolls a multi-die term using uncapped Best of 3 per die with optional spell low-roll outliers:
+ * - outlierMode === "chromatic_orb": 1 low outlier per 4 dice (Math.floor(count / 4)),
+ *   preserving guaranteed doubles among normal dice when guaranteedDoubles is true.
+ * - outlierMode === "spell": 1 low outlier per 3 dice (Math.floor(count / 3)).
+ * - outlierMode === "none" (weapons / non-spells): 0 forced outliers (pure Best of 3 per die).
+ */
+export function rollTermDice(
+  count,
+  sides,
+  {
+    outlierMode = "none",
+    guaranteedDoubles = false,
+    sortDice = false,
+    rng = Math.random,
+  } = {}
+) {
+  const safeCount = Math.max(1, Math.trunc(Number(count) || 1));
+  const outlierCount =
+    outlierMode === "chromatic_orb"
+      ? Math.floor(safeCount / 4)
+      : outlierMode === "spell"
+        ? Math.floor(safeCount / 3)
+        : 0;
+  const normalCount = Math.max(0, safeCount - outlierCount);
+
+  const normalDice = Array.from({ length: normalCount }, () =>
+    rollDamageDie(sides, rng)
+  );
+  const outlierDice = Array.from({ length: outlierCount }, () =>
+    rollLowOutlierDie(sides, rng)
+  );
+
+  if (guaranteedDoubles && safeCount >= 2) {
+    const combined = [...normalDice, ...outlierDice];
+    if (new Set(combined).size === combined.length) {
+      if (normalDice.length >= 2) {
+        const i = randInt(0, normalDice.length - 1, rng);
+        const offset = randInt(1, normalDice.length - 1, rng);
+        const j = (i + offset) % normalDice.length;
+        normalDice[j] = normalDice[i];
+      } else {
+        normalDice[0] = outlierDice[0];
+      }
+    }
+  }
+
+  const dice = [...normalDice, ...outlierDice];
+  if (outlierCount > 0 && !sortDice) {
+    shuffleInPlace(dice, rng);
+  }
+  if (sortDice) {
+    dice.sort((a, b) => a - b);
+  }
+  return dice;
+}
+
+/**
  * Legacy weighted helpers retained as exports for compatibility.
  */
 export function rollWeightedDie(sides, threshold, rng = Math.random) {
@@ -249,8 +322,10 @@ export function rollWeightedD20(rng = Math.random) {
 }
 
 /**
- * Rolls (2 + slotLevel) uncapped best-of-3 d8s for 2024/2025 Chromatic Orb,
- * guaranteeing at least one matching pair of d8s.
+ * Rolls (2 + slotLevel) d8s for 2024/2025 Chromatic Orb:
+ * - 1 low outlier (2–3) for every 4 dice rolled (Slots 2–5: 1 outlier; Slots 6–9: 2 outliers)
+ * - Remaining dice use uncapped Best of 3 (3d8kh1)
+ * - 100% guaranteed matching pair of d8s (paired among normal dice so outliers stay intact).
  */
 export function rollChromaticOrbDice(
   slotLevel = 1,
@@ -258,18 +333,12 @@ export function rollChromaticOrbDice(
 ) {
   const safeSlot = clampInt(slotLevel, 1, 9, 1);
   const count = 2 + safeSlot;
-  const dice = Array.from({ length: count }, () => rollDamageDie(8, rng));
-
-  if (new Set(dice).size === dice.length) {
-    const i = randInt(0, count - 1, rng);
-    const offset = randInt(1, count - 1, rng);
-    const j = (i + offset) % count;
-    dice[j] = dice[i];
-  }
-
-  if (sortDice) {
-    dice.sort((a, b) => a - b);
-  }
+  const dice = rollTermDice(count, 8, {
+    outlierMode: "chromatic_orb",
+    guaranteedDoubles: true,
+    sortDice,
+    rng,
+  });
 
   const freq = new Map();
   for (const d of dice) {
@@ -434,6 +503,8 @@ export function rollParsedDamage(
     extraBonus = 0,
     isCritDamage = false,
     guaranteedDoubles = false,
+    outlierMode = "none",
+    extraCritDice = 0,
     sortDice = false,
     rng = Math.random,
   } = {}
@@ -449,17 +520,23 @@ export function rollParsedDamage(
 
   for (let idx = 0; idx < parsed.terms.length; idx++) {
     const term = parsed.terms[idx];
-    const dice = Array.from({ length: term.count }, () =>
-      rollDamageDie(term.sides, rng)
-    );
+    const effectiveCount =
+      isCritDamage && idx === 0 && extraCritDice > 0
+        ? term.count + Math.trunc(extraCritDice)
+        : term.count;
+    const effOutlierMode =
+      guaranteedDoubles && idx === 0 && outlierMode === "none" && term.sides === 8 && effectiveCount >= 3
+        ? "chromatic_orb"
+        : outlierMode;
+
+    const dice = rollTermDice(effectiveCount, term.sides, {
+      outlierMode: effOutlierMode,
+      guaranteedDoubles: Boolean(guaranteedDoubles && idx === 0),
+      sortDice,
+      rng,
+    });
 
     if (guaranteedDoubles && idx === 0 && dice.length >= 2) {
-      if (new Set(dice).size === dice.length) {
-        const i = randInt(0, dice.length - 1, rng);
-        const offset = randInt(1, dice.length - 1, rng);
-        const j = (i + offset) % dice.length;
-        dice[j] = dice[i];
-      }
       const freq = new Map();
       for (const d of dice) freq.set(d, (freq.get(d) || 0) + 1);
       doubledFaces = Array.from(freq.entries())
@@ -468,11 +545,7 @@ export function rollParsedDamage(
         .sort((a, b) => a - b);
     }
 
-    if (sortDice) {
-      dice.sort((a, b) => a - b);
-    }
-
-    termRolls.push({ count: term.count, sides: term.sides, dice });
+    termRolls.push({ count: effectiveCount, sides: term.sides, dice });
     allDice.push(...dice);
   }
 
@@ -898,12 +971,14 @@ export function rollSpell({
     range = "120ft.";
     dmgType = "Fire";
     sides = 10;
-    damageDice = Array.from({ length: safeStats.cantripDice }, () =>
-      rollDamageDie(10, rng)
-    );
-    critDice = Array.from({ length: safeStats.cantripDice }, () =>
-      rollDamageDie(10, rng)
-    );
+    damageDice = rollTermDice(safeStats.cantripDice, 10, {
+      outlierMode: "spell",
+      rng,
+    });
+    critDice = rollTermDice(safeStats.cantripDice, 10, {
+      outlierMode: "spell",
+      rng,
+    });
     rows.push(["Source", "Evocation Cantrip"]);
     rows.push(["Range", range]);
     rows.push(["Fire Bolt", attack.attackRowExpr]);
@@ -917,12 +992,14 @@ export function rollSpell({
     range = "30ft.";
     dmgType = "Poison";
     sides = 12;
-    damageDice = Array.from({ length: safeStats.cantripDice }, () =>
-      rollDamageDie(12, rng)
-    );
-    critDice = Array.from({ length: safeStats.cantripDice }, () =>
-      rollDamageDie(12, rng)
-    );
+    damageDice = rollTermDice(safeStats.cantripDice, 12, {
+      outlierMode: "spell",
+      rng,
+    });
+    critDice = rollTermDice(safeStats.cantripDice, 12, {
+      outlierMode: "spell",
+      rng,
+    });
     rows.push(["Source", "Necromancy Cantrip"]);
     rows.push(["Range", range]);
     rows.push(["Poison Spray", attack.attackRowExpr]);
@@ -943,12 +1020,11 @@ export function rollSpell({
     const orb = rollChromaticOrbDice(safeSlot, { sortDice: sortOrbDice, rng });
     damageDice = orb.dice;
     doubledFaces = orb.doubledFaces;
-    critDice = Array.from({ length: 2 + safeSlot }, () =>
-      rollDamageDie(8, rng)
-    );
-    if (sortOrbDice) {
-      critDice.sort((a, b) => a - b);
-    }
+    critDice = rollTermDice(2 + safeSlot, 8, {
+      outlierMode: "chromatic_orb",
+      sortDice: sortOrbDice,
+      rng,
+    });
 
     const ord = formatOrdinal(safeSlot);
     const sourceText =
@@ -1085,6 +1161,7 @@ export function rollWeaponAttack({
   bladesongActive = false,
   pactBladeActive = false,
   artificerIntActive = false,
+  momentumActive = false,
   rageBonus = 0,
   sneakAttackDice = 0,
   huntersMarkActive = false,
@@ -1188,33 +1265,57 @@ export function rollWeaponAttack({
   const effectiveExtraDmg =
     Math.trunc(Number(extraDamageBonus) || 0) + overrideDelta + appliedRage;
 
+  const baseCritThresh = clampInt(
+    critThreshold ?? safeStats.critThreshold ?? 20,
+    18,
+    20,
+    20
+  );
+  const isBrutalWeapon = Boolean(
+    w.isBrutal || /\bbrutal\b/i.test(String(w.mastery || ""))
+  );
+  const effectiveCritThresh = isBrutalWeapon
+    ? Math.max(18, baseCritThresh - 1)
+    : baseCritThresh;
+
   const attack = rollAttack({
     mode,
     attackBonus: effectiveToHit,
     bless,
-    critThreshold: critThreshold ?? safeStats.critThreshold ?? 20,
+    critThreshold: effectiveCritThresh,
     rng,
   });
 
-  const primaryDmg = rollParsedDamage(w.damageFormula || "1d4", {
+  const activePrimaryFormula =
+    momentumActive && w.momentumDamageFormula && String(w.momentumDamageFormula).trim()
+      ? String(w.momentumDamageFormula).trim()
+      : w.damageFormula || "1d4";
+
+  const primaryDmg = rollParsedDamage(activePrimaryFormula, {
     extraBonus: effectiveExtraDmg,
     isCritDamage: false,
+    outlierMode: "none",
     rng,
   });
   const primaryCrit = attack.isCrit
-    ? rollParsedDamage(w.damageFormula || "1d4", {
+    ? rollParsedDamage(activePrimaryFormula, {
         isCritDamage: true,
+        outlierMode: "none",
+        extraCritDice: isBrutalWeapon ? 1 : 0,
         rng,
       })
     : null;
 
   const hasVersatile = Boolean(
-    w.versatileDamageFormula && String(w.versatileDamageFormula).trim()
+    !momentumActive &&
+      w.versatileDamageFormula &&
+      String(w.versatileDamageFormula).trim()
   );
   const versatileDmg = hasVersatile
     ? rollParsedDamage(w.versatileDamageFormula, {
         extraBonus: effectiveExtraDmg,
         isCritDamage: false,
+        outlierMode: "none",
         rng,
       })
     : null;
@@ -1222,6 +1323,8 @@ export function rollWeaponAttack({
     hasVersatile && attack.isCrit
       ? rollParsedDamage(w.versatileDamageFormula, {
           isCritDamage: true,
+          outlierMode: "none",
+          extraCritDice: isBrutalWeapon ? 1 : 0,
           rng,
         })
       : null;
@@ -1690,11 +1793,15 @@ export function rollSheetSpell({
     const bladeType = sanitizeTemplateText(spell.bladeDamageType || "Thunder");
     const onHitBonusDmg =
       bonusD8Count > 0
-        ? rollParsedDamage(`${bonusD8Count}d8`, { rng })
+        ? rollParsedDamage(`${bonusD8Count}d8`, { outlierMode: "spell", rng })
         : null;
     const onHitBonusCrit =
       attack.isCrit && bonusD8Count > 0
-        ? rollParsedDamage(`${bonusD8Count}d8`, { isCritDamage: true, rng })
+        ? rollParsedDamage(`${bonusD8Count}d8`, {
+            isCritDamage: true,
+            outlierMode: "spell",
+            rng,
+          })
         : null;
 
     const riderFormula = spell.riderAddsSpellMod
@@ -1702,7 +1809,10 @@ export function rollSheetSpell({
         ? `${bonusD8Count}d8 + ${Math.max(0, spellCastMod)}`
         : `${Math.max(1, spellCastMod)}`
       : `${safeStats.cantripDice}d8`;
-    const riderDmg = rollParsedDamage(riderFormula, { rng });
+    const riderDmg = rollParsedDamage(riderFormula, {
+      outlierMode: "spell",
+      rng,
+    });
 
     const weaponType = sanitizeTemplateText(w.damageType || "Piercing");
     rows.push([spellName, attack.attackRowExpr]);
@@ -1769,10 +1879,18 @@ export function rollSheetSpell({
     let crit = null;
     if (scaledFormula) {
       const modAdd = extraDmg + (spell.addSpellMod ? spellCastMod : 0);
-      dmg = rollParsedDamage(scaledFormula, { extraBonus: modAdd, rng });
+      dmg = rollParsedDamage(scaledFormula, {
+        extraBonus: modAdd,
+        outlierMode: "spell",
+        rng,
+      });
       rows.push([`${dmgType} Damage`, dmg.expr]);
       if (attack.isCrit) {
-        crit = rollParsedDamage(scaledFormula, { isCritDamage: true, rng });
+        crit = rollParsedDamage(scaledFormula, {
+          isCritDamage: true,
+          outlierMode: "spell",
+          rng,
+        });
         if (crit.dice.length > 0) {
           rows.push([`${dmgType} Critical Damage`, crit.expr]);
         }
@@ -1785,7 +1903,7 @@ export function rollSheetSpell({
         upcastDie: spell.upcastSecondaryDie || "",
       });
       const secType = sanitizeTemplateText(spell.secondaryDamageType || "Bonus");
-      const secDmg = rollParsedDamage(secScaled, { rng });
+      const secDmg = rollParsedDamage(secScaled, { outlierMode: "spell", rng });
       rows.push([`${secType} Damage`, secDmg.expr]);
     }
 
@@ -1827,7 +1945,11 @@ export function rollSheetSpell({
   let dmg = { expr: "", total: 0, dice: [], flatBonus: 0 };
   if (scaledFormula) {
     const modAdd = extraDmg + (spell.addSpellMod ? spellCastMod : 0);
-    dmg = rollParsedDamage(scaledFormula, { extraBonus: modAdd, rng });
+    dmg = rollParsedDamage(scaledFormula, {
+      extraBonus: modAdd,
+      outlierMode: "spell",
+      rng,
+    });
     const rowLabel =
       spell.rollKind === "heal" ? "Healing" : `${dmgType} Damage`;
     rows.push([rowLabel, dmg.expr]);
@@ -2285,10 +2407,83 @@ export function transformBeyond20Macro(
     }
   }
 
+function replaceEmbeddedInlineRolls(text, { outlierMode = "none", rng = Math.random } = {}) {
+  if (typeof text !== "string" || !text.includes("[[")) {
+    return { text, changed: false };
+  }
+  let out = "";
+  let pos = 0;
+  let changed = false;
+  const len = text.length;
+
+  while (pos < len) {
+    const start = text.indexOf("[[", pos);
+    if (start === -1) {
+      out += text.slice(pos);
+      break;
+    }
+    out += text.slice(pos, start);
+
+    // Find matching `]]` respecting nested `[...]` formula brackets
+    let cur = start + 2;
+    let sqDepth = 0;
+    let end = -1;
+    while (cur < len) {
+      if (text[cur] === "[") {
+        sqDepth++;
+      } else if (text[cur] === "]") {
+        if (sqDepth === 0 && text[cur + 1] === "]") {
+          end = cur + 2;
+          break;
+        }
+        if (sqDepth > 0) sqDepth--;
+      }
+      cur++;
+    }
+    if (end === -1) {
+      out += text.slice(start);
+      break;
+    }
+
+    const token = text.slice(start, end);
+    const parsedBox = parseInlineRollBox(token);
+    if (parsedBox && !/^1?d20\b/i.test(parsedBox.formula)) {
+      const parsedFormula = parseDiceFormula(parsedBox.formula);
+      if (parsedFormula.terms.length > 0) {
+        const rolled = rollParsedDamage(parsedBox.formula, {
+          outlierMode,
+          rng,
+        });
+        out += rolled.expr;
+        changed = true;
+        pos = end;
+        continue;
+      }
+    }
+
+    out += token;
+    pos = end;
+  }
+
+  return { text: out, changed };
+}
+
   // 2. Re-roll non-crit damage/healing rows, reconcile critical damage rows, and rebuild Totals
   const isChromaticOrb =
     /chromatic orb/i.test(nameVal) ||
     workingFields.some((f) => /chromatic orb/i.test(f.key));
+  const isSpellCard =
+    isChromaticOrb ||
+    workingFields.some(
+      (f) =>
+        f.key.toLowerCase() === "source" &&
+        /\b(?:cantrip|[1-9](?:st|nd|rd|th)\s+level)\b/i.test(f.value)
+    );
+  const cardOutlierMode = isChromaticOrb
+    ? "chromatic_orb"
+    : isSpellCard
+      ? "spell"
+      : "none";
 
   const headerAndMetaFields = [];
   const nonCritDamageFields = [];
@@ -2330,6 +2525,7 @@ export function transformBeyond20Macro(
           parsedFormula.terms[0].count >= 3;
         const rolled = rollParsedDamage(box.formula, {
           guaranteedDoubles: useOrbDoubles,
+          outlierMode: useOrbDoubles ? "chromatic_orb" : cardOutlierMode,
           sortDice: useOrbDoubles && Boolean(sortOrbDice),
           rng,
         });
@@ -2382,12 +2578,25 @@ export function transformBeyond20Macro(
       continue;
     }
 
-    // Other non-damage field: still re-roll any standalone inline dice expression inside it (e.g. feature/hit-dice roll)
+    // Other non-damage field: re-roll standalone OR embedded inline dice rolls inside prose/attack descriptions
     if (box) {
       const parsedFormula = parseDiceFormula(box.formula);
       if (parsedFormula.terms.length > 0) {
-        const rolled = rollParsedDamage(box.formula, { rng });
+        const rolled = rollParsedDamage(box.formula, {
+          outlierMode: cardOutlierMode,
+          rng,
+        });
         headerAndMetaFields.push({ key: f.key, value: rolled.expr });
+        didTransform = true;
+        continue;
+      }
+    } else if (f.value.includes("[[")) {
+      const embedded = replaceEmbeddedInlineRolls(f.value, {
+        outlierMode: cardOutlierMode,
+        rng,
+      });
+      if (embedded.changed) {
+        headerAndMetaFields.push({ key: f.key, value: embedded.text });
         didTransform = true;
         continue;
       }
@@ -2404,7 +2613,11 @@ export function transformBeyond20Macro(
         for (const { field, box } of incomingCritFields) {
           const parsedFormula = parseDiceFormula(box.formula);
           if (parsedFormula.terms.length > 0) {
-            const rolled = rollParsedDamage(box.formula, { isCritDamage: true, rng });
+            const rolled = rollParsedDamage(box.formula, {
+              isCritDamage: true,
+              outlierMode: cardOutlierMode,
+              rng,
+            });
             let kind = "additional";
             if (/\(2-Hand\)/i.test(field.key)) kind = "versatile";
             else if (!sawFirstCrit || /\(1-Hand\)/i.test(field.key)) {
@@ -2425,7 +2638,11 @@ export function transformBeyond20Macro(
       } else {
         for (const dmg of nonCritDamageFields) {
           if (dmg.isHealing || dmg.kind === "conditional" || !dmg.hasDice) continue;
-          const rolled = rollParsedDamage(dmg.formula, { isCritDamage: true, rng });
+          const rolled = rollParsedDamage(dmg.formula, {
+            isCritDamage: true,
+            outlierMode: cardOutlierMode,
+            rng,
+          });
           if (rolled.dice.length > 0) {
             const critKey = toBeyond20CritLabel(dmg.key);
             finalCritFields.push({ key: critKey, value: rolled.expr });
@@ -2450,7 +2667,11 @@ export function transformBeyond20Macro(
     for (const { field, box } of incomingCritFields) {
       const parsedFormula = parseDiceFormula(box.formula);
       if (parsedFormula.terms.length > 0) {
-        const rolled = rollParsedDamage(box.formula, { isCritDamage: true, rng });
+        const rolled = rollParsedDamage(box.formula, {
+          isCritDamage: true,
+          outlierMode: cardOutlierMode,
+          rng,
+        });
         let kind = "additional";
         if (/\(2-Hand\)/i.test(field.key)) kind = "versatile";
         else if (!sawFirstCrit || /\(1-Hand\)/i.test(field.key)) {

@@ -1063,6 +1063,20 @@ export const SPELL_OVERRIDES_2025 = {
     damageType: "Healing",
     canUpcast: true,
   },
+  "finger of death": {
+    name: "Finger of Death",
+    level: 7,
+    school: "Necromancy",
+    range: "60ft.",
+    castingTime: "1 Action",
+    duration: "Instantaneous",
+    components: "V, S",
+    rollKind: "save",
+    saveAbility: "Constitution",
+    damageFormula: "7d8 + 30",
+    damageType: "Necrotic",
+    canUpcast: false,
+  },
 };
 
 /**
@@ -1263,6 +1277,172 @@ export const SUBCLASS_CASTING_ABILITY = {
   "way of the four elements": "WIS",
   "way of the astral self": "WIS",
 };
+
+/**
+ * Complete Grim Hollow: Player's Guide (2024) (`GH:PG'24`) Weapons Catalog from 5eTools
+ * (All 42 Advanced Melee & Ranged Weapons pp. 128–129 + Weretrap).
+ */
+export const GRIM_HOLLOW_2024_WEAPONS = [
+  // Melee Advanced Weapons (GH:PG'24 p. 128)
+  { id: "gh_catchpole", name: "Catchpole", source: "GH:PG'24", attackType: "Melee Weapon", range: "10ft.", damageDice: "1d6", damageType: "Piercing", twoHanded: true, hafted: true, mastery: "Entangling", properties: "Hafted, Reach, Two-Handed" },
+  { id: "gh_cavalry_flail", name: "Cavalry Flail", source: "GH:PG'24", attackType: "Melee Weapon", range: "5ft.", damageDice: "1d8", momentumDice: "1d12", damageType: "Bludgeoning", mastery: "Swift", properties: "Momentum (1d12)" },
+  { id: "gh_cavalry_hammer", name: "Cavalry Hammer", source: "GH:PG'24", attackType: "Melee Weapon", range: "5ft.", damageDice: "1d8", momentumDice: "1d12", damageType: "Bludgeoning", mastery: "Slow", properties: "Armor-Piercing, Momentum (1d12)" },
+  { id: "gh_cavalry_pick", name: "Cavalry Pick", source: "GH:PG'24", attackType: "Melee Weapon", range: "5ft.", damageDice: "1d8", momentumDice: "1d12", damageType: "Piercing", mastery: "Sap", properties: "Armor-Piercing, Momentum (1d12)" },
+  { id: "gh_chakram", name: "Chakram", source: "GH:PG'24", attackType: "Melee Weapon", range: "30ft./120ft.", damageDice: "1d6", damageType: "Slashing", finesse: true, mastery: "Returning", properties: "Finesse, Light, Thrown" },
+  { id: "gh_claymore", name: "Claymore", source: "GH:PG'24", attackType: "Melee Weapon", range: "5ft.", damageDice: "2d6", damageType: "Slashing", twoHanded: true, isBrutal: true, mastery: "Brutal", properties: "Heavy, Two-Handed" },
+  { id: "gh_double_blade", name: "Double Blade", source: "GH:PG'24", attackType: "Melee Weapon", range: "5ft.", damageDice: "1d6", momentumDice: "1d10", damageType: "Slashing", twoHanded: true, mastery: "Set", properties: "Double, Momentum (1d10), Two-Handed" },
+  { id: "gh_double_spear", name: "Double Spear", source: "GH:PG'24", attackType: "Melee Weapon", range: "5ft.", damageDice: "1d6", momentumDice: "1d10", damageType: "Piercing", twoHanded: true, mastery: "Set", properties: "Double, Momentum (1d10), Two-Handed" },
+  { id: "gh_elite_rapier", name: "Elite Rapier", source: "GH:PG'24", attackType: "Melee Weapon", range: "5ft.", damageDice: "1d8", damageType: "Piercing", finesse: true, mastery: "Swift", properties: "Finesse" },
+  { id: "gh_fighting_chain", name: "Fighting Chain", source: "GH:PG'24", attackType: "Melee Weapon", range: "10ft.", damageDice: "1d4", damageType: "Bludgeoning", finesse: true, twoHanded: true, mastery: "Disarming", properties: "Double, Finesse, Reach, Two-Handed" },
+  { id: "gh_fighting_chain_brutal", name: "Fighting Chain, Brutal", aliases: ["Brutal Fighting Chain"], source: "GH:PG'24", attackType: "Melee Weapon", range: "10ft.", damageDice: "1d6", damageType: "Slashing", finesse: true, twoHanded: true, isBrutal: true, mastery: "Brutal", properties: "Double, Finesse, Reach, Two-Handed" },
+  { id: "gh_fighting_chain_hook", name: "Fighting Chain, Hook", aliases: ["Hook Fighting Chain"], source: "GH:PG'24", attackType: "Melee Weapon", range: "10ft.", damageDice: "1d4", damageType: "Bludgeoning", finesse: true, twoHanded: true, mastery: "Entangling", properties: "Damage (Piercing), Double, Finesse, Reach, Two-Handed" },
+  { id: "gh_fighting_chain_sickle", name: "Fighting Chain, Sickle", aliases: ["Sickle Fighting Chain"], source: "GH:PG'24", attackType: "Melee Weapon", range: "10ft.", damageDice: "1d4", damageType: "Bludgeoning", finesse: true, twoHanded: true, mastery: "Entangling", properties: "Damage (Slashing), Double, Finesse, Reach, Two-Handed" },
+  { id: "gh_gladiator_net", name: "Gladiator Net", source: "GH:PG'24", attackType: "Melee Weapon", range: "10ft./30ft.", damageDice: "1d6", damageType: "Bludgeoning", mastery: "Entangling", properties: "Thrown" },
+  { id: "gh_guardian_poleaxe", name: "Guardian Poleaxe", source: "GH:PG'24", attackType: "Melee Weapon", range: "10ft.", damageDice: "1d10", damageType: "Slashing", twoHanded: true, hafted: true, mastery: "Set", properties: "Damage (Piercing), Hafted, Heavy, Reach, Two-Handed" },
+  { id: "gh_knightly_lance", name: "Knightly Lance", source: "GH:PG'24", attackType: "Melee Weapon", range: "10ft.", damageDice: "2d6", momentumDice: "2d10", damageType: "Piercing", twoHanded: true, mastery: "Set", properties: "Momentum (2d10), Reach, Two-Handed" },
+  { id: "gh_knightly_sword", name: "Knightly Sword", source: "GH:PG'24", attackType: "Melee Weapon", range: "5ft.", damageDice: "1d8", versatileDice: "1d10", damageType: "Slashing", mastery: "Defending", properties: "Versatile (1d10)" },
+  { id: "gh_military_fork", name: "Military Fork", source: "GH:PG'24", attackType: "Melee Weapon", range: "10ft.", damageDice: "2d6", damageType: "Piercing", twoHanded: true, hafted: true, mastery: "Disarming", properties: "Hafted, Heavy, Reach, Two-Handed" },
+  { id: "gh_parrying_dagger", name: "Parrying Dagger", source: "GH:PG'24", attackType: "Melee Weapon", range: "20ft./60ft.", damageDice: "1d4", damageType: "Piercing", finesse: true, mastery: "Disarming", properties: "Finesse, Light, Thrown" },
+  { id: "gh_polearm", name: "Polearm", source: "GH:PG'24", attackType: "Melee Weapon", range: "10ft.", damageDice: "1d12", damageType: "Piercing", twoHanded: true, hafted: true, mastery: "Set", properties: "Hafted, Heavy, Reach, Two-Handed" },
+  { id: "gh_punching_dagger", name: "Punching Dagger", source: "GH:PG'24", attackType: "Melee Weapon", range: "5ft.", damageDice: "1d4", damageType: "Piercing", finesse: true, mastery: "Defending", properties: "Armor-Piercing, Finesse, Light" },
+  { id: "gh_returning_club", name: "Returning Club", source: "GH:PG'24", attackType: "Melee Weapon", range: "20ft./60ft.", damageDice: "1d4", damageType: "Bludgeoning", mastery: "Returning", properties: "Light, Thrown" },
+  { id: "gh_sabre", name: "Sabre", source: "GH:PG'24", attackType: "Melee Weapon", range: "5ft.", damageDice: "1d8", damageType: "Slashing", finesse: true, mastery: "Swift", properties: "Finesse" },
+  { id: "gh_sheathed_staff", name: "Sheathed Staff", source: "GH:PG'24", attackType: "Melee Weapon", range: "5ft.", damageDice: "1d6", damageType: "Bludgeoning", mastery: "Topple", properties: "Double" },
+  { id: "gh_side_handle_baton", name: "Side-handle Baton", aliases: ["Side-Handle Baton"], source: "GH:PG'24", attackType: "Melee Weapon", range: "5ft.", damageDice: "1d4", damageType: "Bludgeoning", finesse: true, mastery: "Swift", properties: "Finesse, Light" },
+  { id: "gh_wrath_axe", name: "Wrath Axe", source: "GH:PG'24", attackType: "Melee Weapon", range: "5ft.", damageDice: "2d6", momentumDice: "2d8", damageType: "Slashing", twoHanded: true, hafted: true, isBrutal: true, mastery: "Brutal", properties: "Hafted, Heavy, Momentum (2d8), Two-Handed" },
+  { id: "gh_wrath_maul", name: "Wrath Maul", source: "GH:PG'24", attackType: "Melee Weapon", range: "5ft.", damageDice: "2d6", momentumDice: "2d8", damageType: "Bludgeoning", twoHanded: true, hafted: true, isBrutal: true, mastery: "Brutal", properties: "Hafted, Heavy, Momentum (2d8), Two-Handed" },
+  // Ranged Advanced Weapons (GH:PG'24 p. 129) + Weretrap
+  { id: "gh_arbalest", name: "Arbalest", source: "GH:PG'24", attackType: "Ranged Weapon", range: "80ft./300ft.", damageDice: "2d6", damageType: "Piercing", twoHanded: true, strongDraw: true, mastery: "Strong-Draw", properties: "Ammunition, Heavy, Loading, Two-Handed" },
+  { id: "gh_blackpowder_pistol", name: "Blackpowder Pistol", source: "GH:PG'24", attackType: "Ranged Weapon", range: "20ft./80ft.", damageDice: "2d4", damageType: "Piercing", mastery: "Vex", properties: "Ammunition, Blackpowder, Light, Loading" },
+  { id: "gh_blackpowder_rifle", name: "Blackpowder Rifle", source: "GH:PG'24", attackType: "Ranged Weapon", range: "80ft./300ft.", damageDice: "2d6", damageType: "Piercing", twoHanded: true, mastery: "Slow", properties: "Ammunition, Blackpowder, Loading, Two-Handed" },
+  { id: "gh_blunderbuss", name: "Blunderbuss", source: "GH:PG'24", attackType: "Ranged Weapon", range: "30ft./90ft.", damageDice: "2d6", damageType: "Piercing", twoHanded: true, cumbersome: true, mastery: "Scatter (10 ft.)", properties: "Ammunition, Blackpowder, Cumbersome, Loading, Two-Handed" },
+  { id: "gh_blunderbuss_hand", name: "Blunderbuss, Hand", aliases: ["Hand Blunderbuss"], source: "GH:PG'24", attackType: "Ranged Weapon", range: "15ft./60ft.", damageDice: "2d4", damageType: "Piercing", mastery: "Scatter (5 ft.)", properties: "Ammunition, Blackpowder, Loading" },
+  { id: "gh_composite_longbow", name: "Composite Longbow", source: "GH:PG'24", attackType: "Ranged Weapon", range: "200ft./600ft.", damageDice: "1d8", damageType: "Piercing", twoHanded: true, strongDraw: true, mastery: "Strong-Draw", properties: "Ammunition, Heavy, Two-Handed" },
+  { id: "gh_composite_shortbow", name: "Composite Shortbow", source: "GH:PG'24", attackType: "Ranged Weapon", range: "100ft./400ft.", damageDice: "1d6", damageType: "Piercing", twoHanded: true, strongDraw: true, mastery: "Strong-Draw", properties: "Ammunition, Two-Handed" },
+  { id: "gh_dragon_pistol", name: "Dragon Pistol", source: "GH:PG'24", attackType: "Ranged Weapon", range: "20ft.", damageDice: "2d4", damageType: "Piercing", mastery: "Scatter (5 ft.)", properties: "Ammunition, Blackpowder, Loading" },
+  { id: "gh_dragon_rifle", name: "Dragon Rifle", source: "GH:PG'24", attackType: "Ranged Weapon", range: "30ft.", damageDice: "2d6", damageType: "Piercing", mastery: "Scatter (10 ft.)", properties: "Ammunition, Blackpowder, Loading" },
+  { id: "gh_flame_bellows", name: "Flame Bellows", source: "GH:PG'24", attackType: "Ranged Weapon", range: "15ft.", damageDice: "2d6", damageType: "Fire", twoHanded: true, cumbersome: true, mastery: "Scatter (10 ft.)", properties: "Ammunition, Cumbersome, Loading, Magazine (20), Two-Handed" },
+  { id: "gh_repeater_crossbow", name: "Repeater Crossbow", source: "GH:PG'24", attackType: "Ranged Weapon", range: "80ft./300ft.", damageDice: "1d8", damageType: "Piercing", twoHanded: true, mastery: "Slow", properties: "Ammunition, Magazine (6), Repeater, Two-Handed" },
+  { id: "gh_repeater_crossbow_hand", name: "Repeater Crossbow, Hand", aliases: ["Hand Repeater Crossbow"], source: "GH:PG'24", attackType: "Ranged Weapon", range: "30ft./120ft.", damageDice: "1d6", damageType: "Piercing", mastery: "Vex", properties: "Ammunition, Light, Magazine (3), Repeater" },
+  { id: "gh_repeater_crossbow_heavy", name: "Repeater Crossbow, Heavy", aliases: ["Heavy Repeater Crossbow"], source: "GH:PG'24", attackType: "Ranged Weapon", range: "100ft./400ft.", damageDice: "1d10", damageType: "Piercing", twoHanded: true, mastery: "Push", properties: "Ammunition, Heavy, Magazine (9), Repeater, Two-Handed" },
+  { id: "gh_repeater_needler", name: "Repeater Needler", source: "GH:PG'24", attackType: "Ranged Weapon", range: "30ft./120ft.", damageDice: "1", damageType: "Piercing", mastery: "Vex", properties: "Ammunition, Light, Magazine (6), Repeater" },
+  { id: "gh_repeater_slinger", name: "Repeater Slinger", source: "GH:PG'24", attackType: "Ranged Weapon", range: "80ft./300ft.", damageDice: "1d8", damageType: "Bludgeoning", twoHanded: true, mastery: "Slow", properties: "Ammunition, Magazine (9), Repeater, Two-Handed" },
+  { id: "gh_weretrap", name: "Weretrap", source: "GH:PG'24", attackType: "Ranged Weapon", range: "20ft./60ft.", damageDice: "3d10", damageType: "Bludgeoning", finesse: true, mastery: "", properties: "Finesse, Light, Thrown" },
+];
+
+export const PHB_2024_WEAPONS = [
+  { id: "phb_greatsword", name: "Greatsword", source: "PHB'24", attackType: "Melee Weapon", range: "5ft.", damageDice: "2d6", damageType: "Slashing", twoHanded: true, mastery: "Graze", properties: "Heavy, Two-Handed" },
+  { id: "phb_maul", name: "Maul", source: "PHB'24", attackType: "Melee Weapon", range: "5ft.", damageDice: "2d6", damageType: "Bludgeoning", twoHanded: true, mastery: "Topple", properties: "Heavy, Two-Handed" },
+  { id: "phb_greataxe", name: "Greataxe", source: "PHB'24", attackType: "Melee Weapon", range: "5ft.", damageDice: "1d12", damageType: "Slashing", twoHanded: true, mastery: "Cleave", properties: "Heavy, Two-Handed" },
+  { id: "phb_halberd", name: "Halberd", source: "PHB'24", attackType: "Melee Weapon", range: "10ft.", damageDice: "1d10", damageType: "Slashing", twoHanded: true, mastery: "Cleave", properties: "Heavy, Reach, Two-Handed" },
+  { id: "phb_longsword", name: "Longsword", source: "PHB'24", attackType: "Melee Weapon", range: "5ft.", damageDice: "1d8", versatileDice: "1d10", damageType: "Slashing", mastery: "Sap", properties: "Versatile (1d10)" },
+  { id: "phb_rapier", name: "Rapier", source: "PHB'24", attackType: "Melee Weapon", range: "5ft.", damageDice: "1d8", damageType: "Piercing", finesse: true, mastery: "Vex", properties: "Finesse" },
+  { id: "phb_shortsword", name: "Shortsword", source: "PHB'24", attackType: "Melee Weapon", range: "5ft.", damageDice: "1d6", damageType: "Piercing", finesse: true, mastery: "Vex", properties: "Finesse, Light" },
+  { id: "phb_longbow", name: "Longbow", source: "PHB'24", attackType: "Ranged Weapon", range: "150ft./600ft.", damageDice: "1d8", damageType: "Piercing", twoHanded: true, mastery: "Slow", properties: "Ammunition, Heavy, Two-Handed" },
+  { id: "phb_heavy_crossbow", name: "Heavy Crossbow", source: "PHB'24", attackType: "Ranged Weapon", range: "100ft./400ft.", damageDice: "1d10", damageType: "Piercing", twoHanded: true, mastery: "Push", properties: "Ammunition, Heavy, Loading, Two-Handed" },
+  { id: "phb_musket", name: "Musket", source: "PHB'24", attackType: "Ranged Weapon", range: "40ft./120ft.", damageDice: "1d12", damageType: "Piercing", twoHanded: true, mastery: "Slow", properties: "Ammunition, Loading, Two-Handed" },
+  { id: "phb_pistol", name: "Pistol", source: "PHB'24", attackType: "Ranged Weapon", range: "30ft./90ft.", damageDice: "1d10", damageType: "Piercing", mastery: "Vex", properties: "Ammunition, Loading" },
+];
+
+export const WEAPONS_2025_ARMORY = [...GRIM_HOLLOW_2024_WEAPONS, ...PHB_2024_WEAPONS];
+
+const ARMORY_BY_KEY = new Map();
+for (const entry of WEAPONS_2025_ARMORY) {
+  ARMORY_BY_KEY.set(normalizeRuleKey(entry.name), entry);
+  for (const alias of entry.aliases || []) {
+    ARMORY_BY_KEY.set(normalizeRuleKey(alias), entry);
+  }
+}
+
+export function findArmoryWeapon(rawName) {
+  const key = normalizeRuleKey(rawName);
+  if (!key) return null;
+  if (ARMORY_BY_KEY.has(key)) return ARMORY_BY_KEY.get(key);
+  const stripped = key
+    .replace(/^[+-]\d+\s+/, "")
+    .replace(/,?\s*[+-]\d+$/, "")
+    .trim();
+  if (ARMORY_BY_KEY.has(stripped)) return ARMORY_BY_KEY.get(stripped);
+  for (const [k, entry] of ARMORY_BY_KEY.entries()) {
+    if (k.length >= 5 && stripped.endsWith(` ${k}`)) {
+      return entry;
+    }
+  }
+  return null;
+}
+
+function formatArmoryFormula(dice, mod) {
+  const m = Math.trunc(Number(mod) || 0);
+  if (m > 0) return `${dice} + ${m}`;
+  if (m < 0) return `${dice} - ${-m}`;
+  return dice;
+}
+
+export function buildWeaponFromArmory(
+  armoryEntry,
+  abilities = [],
+  pb = 2,
+  { hasRadiantStrikes = false } = {}
+) {
+  const entry =
+    typeof armoryEntry === "string"
+      ? WEAPONS_2025_ARMORY.find((w) => w.id === armoryEntry) || findArmoryWeapon(armoryEntry)
+      : armoryEntry;
+  if (!entry) return null;
+
+  const modByAbbr = Object.fromEntries((abilities || []).map((a) => [a.abbr, a.mod]));
+  const strMod = modByAbbr.STR ?? 0;
+  const dexMod = modByAbbr.DEX ?? 0;
+  const isRanged = /ranged/i.test(entry.attackType);
+  const abilityMod = entry.cumbersome
+    ? strMod
+    : isRanged
+      ? dexMod
+      : entry.finesse
+        ? Math.max(strMod, dexMod)
+        : strMod;
+  const dmgMod = entry.strongDraw ? strMod + dexMod : abilityMod;
+  const extraDamages = [];
+  if (hasRadiantStrikes && !isRanged) {
+    extraDamages.push({ formula: "1d8", type: "Radiant", conditional: false });
+  }
+
+  return {
+    id: entry.id,
+    name: entry.name,
+    sourceTag: entry.source || "2024",
+    attackType: entry.attackType,
+    range: entry.range,
+    toHit: abilityMod + (Number(pb) || 2),
+    damageFormula: formatArmoryFormula(entry.damageDice, dmgMod),
+    versatileDamageFormula: entry.versatileDice
+      ? formatArmoryFormula(entry.versatileDice, dmgMod)
+      : "",
+    momentumDamageFormula: entry.momentumDice
+      ? formatArmoryFormula(entry.momentumDice, dmgMod)
+      : "",
+    damageType: entry.damageType,
+    extraDamages,
+    secondaryDamageFormula: "",
+    secondaryDamageType: "",
+    abilityMod,
+    usesInt: false,
+    usesOverrideAbility: false,
+    finesse: Boolean(entry.finesse),
+    twoHanded: Boolean(entry.twoHanded),
+    cumbersome: Boolean(entry.cumbersome),
+    strongDraw: Boolean(entry.strongDraw),
+    isBrutal: Boolean(entry.isBrutal),
+    hafted: Boolean(entry.hafted),
+    proficient: true,
+    isSaveAction: false,
+    saveAbility: null,
+    saveDC: null,
+    mastery: entry.mastery || "",
+    properties: entry.properties || "",
+    isCustomArmory: true,
+  };
+}
 
 export function parseClassesFromText(classesText) {
   const raw = String(classesText || "").trim();
@@ -1942,20 +2122,36 @@ function normalizeWeapons(
     const key = normalizeRuleKey(cleanName);
     if (!key) continue;
 
-    const propsStr = String(raw.properties || "");
-    const attackType = raw.attackType || (/ranged/i.test(propsStr) || /\d+\s*\/\s*\d+/.test(String(raw.range || "")) ? "Ranged Weapon" : "Melee Weapon");
-    const finesse = Boolean(raw.finesse) || /finesse/i.test(propsStr);
-    const twoHanded = Boolean(raw.twoHanded) || /two-handed/i.test(propsStr);
+    const armory = findArmoryWeapon(cleanName);
+    const propsStr = String(raw.properties || armory?.properties || "");
+    const attackType =
+      raw.attackType ||
+      armory?.attackType ||
+      (/ranged/i.test(propsStr) || /\d+\s*\/\s*\d+/.test(String(raw.range || ""))
+        ? "Ranged Weapon"
+        : "Melee Weapon");
+    const finesse = Boolean(raw.finesse || armory?.finesse) || /finesse/i.test(propsStr);
+    const twoHanded = Boolean(raw.twoHanded || armory?.twoHanded) || /two-handed/i.test(propsStr);
+    const cumbersome = Boolean(raw.cumbersome || armory?.cumbersome) || /cumbersome/i.test(propsStr);
+    const strongDraw =
+      Boolean(raw.strongDraw || armory?.strongDraw) ||
+      /strong-draw/i.test(String(raw.mastery || armory?.mastery || propsStr));
+    const isBrutal =
+      Boolean(raw.isBrutal || armory?.isBrutal) ||
+      /\bbrutal\b/i.test(String(raw.mastery || armory?.mastery || ""));
     const isRanged = /ranged/i.test(attackType);
     const isUnarmed = key === "unarmed strike";
     const isMonkEligible = martialArtsDie > 0 && (isUnarmed || (!isRanged && !twoHanded));
     const baseAbilityMod = isValidNumber(raw.abilityMod)
       ? Number(raw.abilityMod)
-      : isRanged
-        ? dexMod
-        : finesse || isMonkEligible
-          ? Math.max(strMod, dexMod)
-          : strMod;
+      : cumbersome
+        ? strMod
+        : isRanged
+          ? dexMod
+          : finesse || isMonkEligible
+            ? Math.max(strMod, dexMod)
+            : strMod;
+    const dmgMod = strongDraw ? strMod + dexMod : baseAbilityMod;
 
     const toHit = isValidNumber(raw.toHit)
       ? clamp(raw.toHit, -10, 30, baseAbilityMod + pb)
@@ -1964,11 +2160,36 @@ function normalizeWeapons(
     const usesInt = Boolean(raw.usesInt) || (intMod > baseAbilityMod && toHit >= intMod + pb && !raw.magicBonus);
     const isSaveAction = Boolean(raw.isSaveAction || (raw.saveAbility && isValidNumber(raw.saveDC)));
 
-    let damageFormula = String(raw.damageFormula || "1d4").trim();
+    let damageFormula = String(raw.damageFormula || "").trim();
+    if (!damageFormula || (armory && damageFormula === "1d4" && armory.damageDice !== "1d4")) {
+      damageFormula = armory
+        ? formatArmoryFormula(armory.damageDice, dmgMod + (Number(raw.magicBonus) || 0))
+        : "1d4";
+    }
     if (isUnarmed && martialArtsDie > 0 && !/d\d+/i.test(damageFormula)) {
       const mMod = Math.max(strMod, dexMod);
       damageFormula =
         mMod > 0 ? `1d${martialArtsDie} + ${mMod}` : mMod < 0 ? `1d${martialArtsDie} - ${-mMod}` : `1d${martialArtsDie}`;
+    }
+
+    let versatileDamageFormula = String(raw.versatileDamageFormula || "").trim();
+    if (!versatileDamageFormula && armory?.versatileDice) {
+      versatileDamageFormula = formatArmoryFormula(
+        armory.versatileDice,
+        dmgMod + (Number(raw.magicBonus) || 0)
+      );
+    }
+
+    let momentumDamageFormula = String(raw.momentumDamageFormula || "").trim();
+    if (!momentumDamageFormula) {
+      const momMatch = propsStr.match(/momentum\s*\(\s*(\d+d\d+)\s*\)/i);
+      const momDice = momMatch ? momMatch[1] : armory?.momentumDice || "";
+      if (momDice) {
+        momentumDamageFormula = formatArmoryFormula(
+          momDice,
+          dmgMod + (Number(raw.magicBonus) || 0)
+        );
+      }
     }
 
     const extraDamages = Array.isArray(raw.extraDamages)
@@ -1997,12 +2218,14 @@ function normalizeWeapons(
     seen.set(key, {
       id: key.replace(/[^a-z0-9]+/g, "_"),
       name: cleanName,
+      sourceTag: raw.sourceTag || armory?.source || "",
       attackType,
-      range: cleanRangeString(raw.range) || (isRanged ? "80ft./320ft." : "5ft."),
+      range: cleanRangeString(raw.range || armory?.range) || (isRanged ? "80ft./320ft." : "5ft."),
       toHit,
       damageFormula,
-      versatileDamageFormula: String(raw.versatileDamageFormula || "").trim(),
-      damageType: raw.damageType || (isUnarmed ? "Bludgeoning" : "Piercing"),
+      versatileDamageFormula,
+      momentumDamageFormula,
+      damageType: raw.damageType || armory?.damageType || (isUnarmed ? "Bludgeoning" : "Piercing"),
       extraDamages,
       secondaryDamageFormula: String(raw.secondaryDamageFormula || "").trim(),
       secondaryDamageType: raw.secondaryDamageType || "",
@@ -2011,11 +2234,15 @@ function normalizeWeapons(
       usesOverrideAbility: Boolean(raw.usesOverrideAbility || usesInt),
       finesse: finesse || isMonkEligible,
       twoHanded,
+      cumbersome,
+      strongDraw,
+      isBrutal,
+      hafted: Boolean(raw.hafted || armory?.hafted) || /\bhafted\b/i.test(propsStr),
       proficient: raw.proficient !== false,
       isSaveAction,
       saveAbility: raw.saveAbility || null,
       saveDC: isValidNumber(raw.saveDC) ? Number(raw.saveDC) : null,
-      mastery: raw.mastery || "",
+      mastery: raw.mastery || armory?.mastery || "",
       properties: propsStr,
     });
   }

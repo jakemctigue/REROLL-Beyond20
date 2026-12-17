@@ -1,31 +1,32 @@
-# REROLL for beyond20 — Chrome Extension (`0.6.0-beta`)
+# REROLL for beyond20 — Chrome Extension (`0.7.0-beta`)
 
 A zero-build-step **Manifest V3 Chrome Extension** compatible with **all D&D Beyond classes, subclasses, and multiclass builds** under the **2024/2025 D&D ruleset** — both as a full-sheet companion roller AND as a **live Roll20 interceptor** that automatically upgrades rolls clicked directly through **Beyond20** on D&D Beyond.
 
 **GitHub Repository:** https://github.com/jakemctigue/REROLL-Beyond20
 
-## Features (`0.6.0-beta`)
+## Features (`0.7.0-beta`)
 - **Live Beyond20 Roll Interception in Roll20 (`Intercept Beyond20` — On by Default):**
-  - Automatically intercepts outgoing **Beyond20** `&{template:default}` chat posts in Roll20 before they send, rewriting every roll on the fly while preserving Beyond20's exact card layout, custom weapon names, Versatile `1-Hand`/`2-Hand` rows, conditional magic-item damages, and recalculated `Totals`:
+  - Automatically intercepts outgoing **Beyond20** `&{template:default}` chat posts in Roll20 before they send, rewriting every roll on the fly while preserving Beyond20's exact card layout, custom weapon names, Versatile `1-Hand`/`2-Hand` rows, conditional magic-item damages, embedded prose rolls in attack descriptions, and recalculated `Totals`:
     - **Attacks** → Best-of-2 `d20` (single die shown, kept `{box}` first, zero `1d0` markers) + honors your active **Crit / Advantage / Elven Accuracy** mode in REROLL (automatically generating `<Type> Critical Damage` & Combined Totals when a Crit triggers).
     - **Saves, Ability Checks, Skills & Initiative** → Best-of-3 `d20` (single die shown, Crit mode support, and automatically updates Roll20's `[[total &{tracker}]]` on Initiative).
-    - **Damage & Healing** → Uncapped Best-of-3 per nominal die (1 kept face shown per die), **Chromatic Orb** 100% guaranteed doubles, and recalculated `Total Damage` / `Total 1-Handed Damage` / `Total 2-Handed Damage` / `Total Combined` rows.
-- **Full Multi-Damage, Custom-Named & Versatile Weapon Parity in REROLL's Own Panel:**
-  - Syncs custom renamed items from D&D Beyond (`characterValues`, e.g., *Rao, Holy Avenger*), `fixedValue` magic weapon bonuses (`+3` *Dragonlance*, *Holy Avenger*), `set`-score magic items (*Belt of Giant Strength*, *Gauntlets of Ogre Power*, *Amulet of Health*), **Versatile** `1-Hand` + `2-Hand` damage rows, magic-item conditional bonus damages (*Dragonlance* Force vs Dragons, *Holy Avenger* Radiant vs Fiends/Undead, *Flame Tongue*, etc.), Paladin **Radiant Strikes** / *Improved Divine Smite* (`+1d8 Radiant`), duplicate row-key `(2)` deduplication, and Beyond20's `Totals` summary rows.
-- **All D&D Beyond Classes, Subclasses & Multiclass Builds:**
-  - Supports every caster, half-caster, pact-caster, and pure martial: **Barbarian, Bard, Cleric, Druid, Fighter, Monk, Paladin, Ranger, Rogue, Sorcerer, Warlock, Wizard**, plus **Artificer, Blood Hunter, Illrigger**, and custom/homebrew characters.
-  - Per-class & per-spell casting abilities (`INT`, `WIS`, `CHA`, etc.), dynamic class combat toggles (*Bladesong*, *Pact Blade*, *Battle Smith / Armorer INT Weapon*, *Rage*, *Sneak Attack*, *Hunter's Mark*, *Hex*, *Innate Sorcery*), and expanded Critical Hit thresholds (`20`, `19–20`, `18–20`).
-- **2025 Ruleset Only (with D&D Beyond Sheet Exception):**
-  - Strictly uses 2024/2025 rules for spells & features present in 2024/2025 (automatically deduplicating and upgrading 2014 `"Legacy"` entries), while preserving any non-2025 spell, feat, or feature present on your synced D&D Beyond sheet with a `DDB` badge.
+    - **Damage & Healing** → Uncapped Best-of-3 per nominal die (1 kept face shown per die), with natural low-roll outliers on multi-die spells, **Chromatic Orb** 100% guaranteed doubles, and recalculated `Total Damage` / `Total 1-Handed Damage` / `Total 2-Handed Damage` / `Total Combined` rows.
+- **Natural Low-Roll Outliers on Multi-Die Spells (Both REROLL & Intercepted Beyond20):**
+  - **Chromatic Orb:** 1 low `d8` (`2–3`) for every **4 dice** rolled (`Math.floor(dice / 4)`: Slot 2 `4d8` → 1 low roll; Slot 6 `8d8` → 2 low rolls), while remaining dice roll Best-of-3 and **100% matching doubles** are still guaranteed.
+  - **All Other Multi-Die Spells:** 1 low roll for every **3 dice** rolled (`Math.floor(dice / 3)`) using die-appropriate low ranges — `d6: 1–2`, `d8: 2–3`, `d10: 2–4`, `d12: 3–5` (e.g., *Finger of Death* `7d8` includes 2 rolls of `2–3`; Level 20 *Poison Spray* `4d12` includes 1 roll of `3–5` + 3 Best-of-3 `d12`s; *Fireball* `8d6` includes 2 rolls of `1–2`), shuffled naturally among the Best-of-3 dice.
+- **Multi-Die Weapons & Complete Grim Hollow 2024 Player's Guide (`GH:PG'24`) Armory:**
+  - Multi-die weapons (PHB 2024 *Greatsword* `2d6`, *Maul* `2d6`, and all **43 Grim Hollow 2024 Player's Guide weapons** from 5eTools) obey pure **Best-of-3 per nominal die** with only 1 kept value shown per die (no spell low-roll penalty).
+  - Full Grim Hollow 2024 mechanical support: **Brutal** mastery (*Claymore*, *Wrath Axe*, *Wrath Maul*, *Fighting Chain, Brutal* — lowers crit range by 1 and adds `+1` weapon die on Critical Damage), **Momentum** inline toggle (*Knightly Lance* `2d10`, *Wrath Axe/Maul* `2d8`, *Cavalry Flail/Hammer/Pick* `1d12`, *Double Blade/Spear* `1d10`), **Strong-Draw** (*Arbalest*, *Composite Longbow/Shortbow* — `STR + DEX` damage), **Cumbersome** (*Blunderbuss*, *Flame Bellows* — `STR` ranged attack/damage), and **Versatile** (*Knightly Sword* `1d8`/`1d10`).
+  - Includes a **`+ Add Weapon`** armory bar right in the **Attacks** tab plus automatic name-matching enrichment for synced D&D Beyond sheets.
+- **Full Multi-Damage, Custom-Named & Versatile Weapon Parity:**
+  - Syncs custom renamed items (`characterValues`), `fixedValue` magic bonuses, `set`-score items (*Belt of Giant Strength*), Versatile `1-Hand`/`2-Hand` rows, magic-item conditional bonus damages, Paladin **Radiant Strikes** / *Improved Divine Smite* (`+1d8 Radiant`), duplicate row-key `(2)` suffixing, and Beyond20 `Totals`.
+- **All D&D Beyond Classes, Subclasses & Multiclass Builds (2025 Ruleset + DDB Sheet Exceptions):**
+  - Supports all 12 core classes + Artificer, Blood Hunter, Illrigger, and custom/homebrew characters with per-spell casting abilities, dynamic class combat toggles, and expanded crit thresholds (`20`, `19–20`, `18–20`).
 
 ## How to Load in Chrome (Unpacked)
-1. Clone or use the local folder off your home directory:
-   `C:\Users\Jake\REROLL-Beyond20`
-2. Open Chrome and navigate to `chrome://extensions`.
-3. Enable **Developer mode** (top-right toggle).
-4. Click **Load unpacked** and select `C:\Users\Jake\REROLL-Beyond20` *(or click **Reload** if updating an existing installation)*.
-5. Reload any already-open **Roll20** (`app.roll20.net/editor`) and **D&D Beyond** (`dndbeyond.com/characters/*`) tabs so the updated content scripts attach.
-6. Roll either directly through **Beyond20** on D&D Beyond (with **Intercept Beyond20** enabled) or from the **REROLL** popup / side panel / floating drawer!
+1. Clone or use `C:\Users\Jake\REROLL-Beyond20`.
+2. Open Chrome → `chrome://extensions` → enable **Developer mode**.
+3. Click **Load unpacked** → `C:\Users\Jake\REROLL-Beyond20` *(or click **Reload** to update to `0.7.0-beta`)*.
+4. Reload any open **Roll20** (`app.roll20.net/editor`) and **D&D Beyond** (`dndbeyond.com/characters/*`) tabs.
 
 ## Running Automated Verification Tests
 ```powershell

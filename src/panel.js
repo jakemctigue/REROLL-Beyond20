@@ -10,7 +10,13 @@ import {
   rollSheetSpell,
   rollWeaponAttack,
 } from "./dice-engine.mjs";
-import { buildDefaultSheet, normalizeSyncedSheet } from "./rules-2025.mjs";
+import {
+  GRIM_HOLLOW_2024_WEAPONS,
+  PHB_2024_WEAPONS,
+  buildDefaultSheet,
+  buildWeaponFromArmory,
+  normalizeSyncedSheet,
+} from "./rules-2025.mjs";
 
 const STORAGE_KEY = "reroll_beyond20_state_v1";
 const LEGACY_STORAGE_KEYS = [
@@ -45,6 +51,8 @@ const DEFAULT_STATE = {
   activeTab: "spells",
   spellFilter: "",
   spellLevelFilter: "all",
+  customWeapons: [],
+  momentumByWeapon: {},
   syncedSheet: null,
 };
 
@@ -101,6 +109,8 @@ const el = {
   countFeatures: document.getElementById("count-features"),
   inputSpellFilter: document.getElementById("input-spell-filter"),
   selectSpellLevel: document.getElementById("select-spell-level"),
+  selectAddWeapon: document.getElementById("select-add-weapon"),
+  btnAddWeapon: document.getElementById("btn-add-weapon"),
   spellsList: document.getElementById("spells-list"),
   attacksList: document.getElementById("attacks-list"),
   abilitiesGrid: document.getElementById("abilities-grid"),
@@ -241,6 +251,31 @@ function getEffectiveStats() {
   return base;
 }
 
+function appendCustomArmoryWeapons(sheet, stats) {
+  const customIds = Array.isArray(state.customWeapons) ? state.customWeapons : [];
+  if (customIds.length === 0) return sheet;
+  const existingKeys = new Set(
+    (sheet.weapons || []).map((w) => String(w.name || "").toLowerCase().trim())
+  );
+  const extras = [];
+  for (const wid of customIds) {
+    const built = buildWeaponFromArmory(wid, sheet.abilities, stats.pb, {
+      hasRadiantStrikes: Boolean(sheet.capabilities?.hasRadiantStrikes),
+    });
+    if (!built) continue;
+    const key = built.name.toLowerCase().trim();
+    if (!existingKeys.has(key)) {
+      existingKeys.add(key);
+      extras.push(built);
+    }
+  }
+  if (extras.length === 0) return sheet;
+  return {
+    ...sheet,
+    weapons: [...(sheet.weapons || []), ...extras],
+  };
+}
+
 function getActiveSheet() {
   const stats = getEffectiveStats();
   if (state.syncedSheet && state.syncedSheet.synced) {
@@ -259,9 +294,10 @@ function getActiveSheet() {
       hasHuntersMark: false,
       hasHex: false,
       hasInnateSorcery: false,
+      hasRadiantStrikes: false,
       critThreshold: 20,
     };
-    return {
+    const merged = {
       ...state.syncedSheet,
       capabilities: caps,
       characterName: state.characterName || state.syncedSheet.characterName,
@@ -277,8 +313,9 @@ function getActiveSheet() {
       spellAttackBonus: stats.spellAttackBonus,
       spellSaveDC: stats.spellSaveDC,
     };
+    return appendCustomArmoryWeapons(merged, stats);
   }
-  return buildDefaultSheet({
+  const defSheet = buildDefaultSheet({
     characterName: state.characterName,
     level: stats.level,
     spellAbility: stats.spellAbility,
@@ -287,6 +324,7 @@ function getActiveSheet() {
     focusBonus: stats.focusBonus,
     damageBonus: stats.damageBonus,
   });
+  return appendCustomArmoryWeapons(defSheet, stats);
 }
 
 function getActiveCombatModifiers(sheet) {
@@ -319,6 +357,30 @@ function populateSelects() {
     opt.value = m.id;
     opt.textContent = m.label;
     el.selectMode.appendChild(opt);
+  }
+
+  if (el.selectAddWeapon) {
+    el.selectAddWeapon.textContent = "";
+    const ghGroup = document.createElement("optgroup");
+    ghGroup.label = "Grim Hollow 2024 — Advanced Weapons";
+    for (const w of GRIM_HOLLOW_2024_WEAPONS) {
+      const opt = document.createElement("option");
+      opt.value = w.id;
+      const momTxt = w.momentumDice ? ` / Mom ${w.momentumDice}` : "";
+      const brutTxt = w.isBrutal ? " · Brutal" : "";
+      opt.textContent = `${w.name} (${w.damageDice}${momTxt}${brutTxt})`;
+      ghGroup.appendChild(opt);
+    }
+    const phbGroup = document.createElement("optgroup");
+    phbGroup.label = "PHB 2024 — Multi-Die & Core Weapons";
+    for (const w of PHB_2024_WEAPONS) {
+      const opt = document.createElement("option");
+      opt.value = w.id;
+      opt.textContent = `${w.name} (${w.damageDice}${w.versatileDice ? `/${w.versatileDice}` : ""})`;
+      phbGroup.appendChild(opt);
+    }
+    el.selectAddWeapon.appendChild(ghGroup);
+    el.selectAddWeapon.appendChild(phbGroup);
   }
 }
 
@@ -930,11 +992,25 @@ function renderAttacksTab(sheet, stats) {
     head.className = "spell-head";
 
     const info = document.createElement("div");
+    const titleRow = document.createElement("div");
+    titleRow.className = "spell-title-row";
     const h3 = document.createElement("h3");
     h3.textContent = w.name;
+    titleRow.appendChild(h3);
+
+    if (w.sourceTag === "GH:PG'24") {
+      const ghBadge = document.createElement("span");
+      ghBadge.className = "edition-badge badge-gh";
+      ghBadge.textContent = "GH 2024";
+      ghBadge.title = "Grim Hollow: Player's Guide (2024)";
+      titleRow.appendChild(ghBadge);
+    }
 
     const meta = document.createElement("p");
     meta.className = "spell-meta";
+    const momentumOn = Boolean(
+      w.momentumDamageFormula && state.momentumByWeapon?.[w.id]
+    );
 
     if (w.isSaveAction) {
       meta.textContent = `${cleanRangeText(w.range) || "Self"} · ${w.saveAbility || "Save"} DC ${
@@ -961,8 +1037,10 @@ function renderAttacksTab(sheet, stats) {
       const overrideDelta = Math.max(0, overrideMod - baseAbilityMod);
       const effectiveHit = (Number(w.toHit) || 0) + overrideDelta;
       const isRanged = /ranged/i.test(String(w.attackType || ""));
+      const shownFormula = momentumOn ? w.momentumDamageFormula : w.damageFormula;
       const tags = [];
-      if (w.versatileDamageFormula) tags.push(`2H: ${w.versatileDamageFormula}`);
+      if (!momentumOn && w.versatileDamageFormula) tags.push(`2H: ${w.versatileDamageFormula}`);
+      if (w.isBrutal) tags.push("Brutal (Crit -1, +1 die)");
       if (Array.isArray(w.extraDamages)) {
         for (const ed of w.extraDamages) {
           if (ed?.formula) tags.push(`+${ed.formula} ${String(ed.type || "").split("(")[0].trim()}`);
@@ -973,12 +1051,17 @@ function renderAttacksTab(sheet, stats) {
       if (mods.huntersMarkActive) tags.push("+1d6 HM");
       if (mods.hexActive) tags.push("+1d6 Hex");
       meta.textContent = `${cleanRangeText(w.range) || "5ft."} · Atk ${formatSignedShort(effectiveHit)}${overrideTag} · ${
-        w.damageFormula
-      } ${w.damageType || ""}${tags.length > 0 ? ` · ${tags.join(" · ")}` : ""}${w.mastery ? ` · ${w.mastery}` : ""}`;
+        shownFormula
+      } ${w.damageType || ""}${tags.length > 0 ? ` · ${tags.join(" · ")}` : ""}${
+        w.mastery && !w.isBrutal ? ` · ${w.mastery}` : ""
+      }`;
     }
 
-    info.appendChild(h3);
+    info.appendChild(titleRow);
     info.appendChild(meta);
+
+    const actions = document.createElement("div");
+    actions.className = "spell-actions-inline";
 
     const btn = document.createElement("button");
     btn.type = "button";
@@ -999,6 +1082,7 @@ function renderAttacksTab(sheet, stats) {
         bladesongActive: curMods.bladesongActive,
         pactBladeActive: curMods.pactBladeActive,
         artificerIntActive: curMods.artificerIntActive,
+        momentumActive: Boolean(w.momentumDamageFormula && state.momentumByWeapon?.[w.id]),
         rageBonus: curMods.rageBonus,
         sneakAttackDice: curMods.sneakAttackDice,
         huntersMarkActive: curMods.huntersMarkActive,
@@ -1008,10 +1092,51 @@ function renderAttacksTab(sheet, stats) {
       });
       await deliverMacroResult(result);
     });
+    actions.appendChild(btn);
+
+    if (w.isCustomArmory) {
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "ghost-btn remove-btn";
+      rmBtn.title = `Remove ${w.name}`;
+      rmBtn.textContent = "×";
+      rmBtn.addEventListener("click", () => {
+        state.customWeapons = (state.customWeapons || []).filter((id) => id !== w.id);
+        saveState();
+        renderAll();
+      });
+      actions.appendChild(rmBtn);
+    }
 
     head.appendChild(info);
-    head.appendChild(btn);
+    head.appendChild(actions);
     card.appendChild(head);
+
+    if (w.momentumDamageFormula) {
+      const subRow = document.createElement("div");
+      subRow.className = "weapon-sub-controls";
+      const momLabel = document.createElement("label");
+      momLabel.className = "check-pill check-class-amber";
+      momLabel.title = "Grim Hollow Momentum: moved 20+ ft. straight before hitting";
+      const momCb = document.createElement("input");
+      momCb.type = "checkbox";
+      momCb.checked = momentumOn;
+      momCb.addEventListener("change", () => {
+        if (!state.momentumByWeapon || typeof state.momentumByWeapon !== "object") {
+          state.momentumByWeapon = {};
+        }
+        state.momentumByWeapon[w.id] = momCb.checked;
+        saveState();
+        renderAll();
+      });
+      const momTxt = document.createElement("span");
+      momTxt.textContent = `Momentum (${w.momentumDamageFormula.split(" ")[0]})`;
+      momLabel.appendChild(momCb);
+      momLabel.appendChild(momTxt);
+      subRow.appendChild(momLabel);
+      card.appendChild(subRow);
+    }
+
     el.attacksList.appendChild(card);
   }
 }
@@ -1430,6 +1555,19 @@ function bindEvents() {
     const sheet = getActiveSheet();
     renderSpellsTab(sheet, getEffectiveStats());
   });
+
+  if (el.btnAddWeapon && el.selectAddWeapon) {
+    el.btnAddWeapon.addEventListener("click", () => {
+      const chosenId = el.selectAddWeapon.value;
+      if (!chosenId) return;
+      if (!Array.isArray(state.customWeapons)) state.customWeapons = [];
+      if (!state.customWeapons.includes(chosenId)) {
+        state.customWeapons.push(chosenId);
+        saveState();
+        renderAll();
+      }
+    });
+  }
 
   el.btnRollInit.addEventListener("click", rollInitiativeNow);
   el.btnRollInitTab.addEventListener("click", rollInitiativeNow);

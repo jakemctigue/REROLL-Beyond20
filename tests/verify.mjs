@@ -25,8 +25,12 @@ import {
   transformBeyond20Macro,
 } from "../src/dice-engine.mjs";
 import {
+  GRIM_HOLLOW_2024_WEAPONS,
+  PHB_2024_WEAPONS,
   SKILLS_2025,
   buildDefaultSheet,
+  buildWeaponFromArmory,
+  findArmoryWeapon,
   normalizeSyncedSheet,
 } from "../src/rules-2025.mjs";
 
@@ -82,14 +86,14 @@ function assertCleanMacro(macro, ctx) {
   }
 }
 
-// 1. Manifest V3 v0.6.0-beta (REROLL for beyond20) & PNG Icons validation
+// 1. Manifest V3 v0.7.0-beta (REROLL for beyond20) & PNG Icons validation
 {
   const manifestPath = path.join(rootDir, "manifest.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   assert.equal(manifest.manifest_version, 3, "manifest_version must be 3");
   assert.equal(manifest.name, "REROLL for beyond20", "manifest.name must be REROLL for beyond20");
-  assert.equal(manifest.version, "0.6.0", "manifest.version must be 0.6.0");
-  assert.equal(manifest.version_name, "0.6.0-beta", "manifest.version_name must be 0.6.0-beta");
+  assert.equal(manifest.version, "0.7.0", "manifest.version must be 0.7.0");
+  assert.equal(manifest.version_name, "0.7.0-beta", "manifest.version_name must be 0.7.0-beta");
   assert.match(manifest.version, /^\d+(\.\d+){0,3}$/, "MV3 version must be numeric dot-separated");
   assert.ok(
     (manifest.web_accessible_resources?.[0]?.resources || []).includes("src/rules-2025.mjs"),
@@ -121,7 +125,7 @@ function assertCleanMacro(macro, ctx) {
       assert.equal(buf[3], 0x47, `${rel} invalid PNG byte 3`);
     }
   }
-  console.log("[PASS] Manifest V3 v0.6.0-beta (REROLL for beyond20) structure, web_accessible_resources, and PNG icons verified.");
+  console.log("[PASS] Manifest V3 v0.7.0-beta (REROLL for beyond20) structure, web_accessible_resources, and PNG icons verified.");
 }
 
 // 2. Monte Carlo verification: Best-of-2 d20, Uncapped Best-of-3 Damage, 100% Chromatic Orb Doubles
@@ -1171,6 +1175,222 @@ function assertCleanMacro(macro, ctx) {
   assert.ok(dupRoll.macro.includes("{{Radiant Damage=[[") && dupRoll.macro.includes("{{Radiant Damage (2)=[["), `Duplicate key must suffix (2): ${dupRoll.macro}`);
 
   console.log("[PASS] Multi-damage, custom-named, Versatile 1H/2H, Paladin Radiant Strikes, Totals, and duplicate-key (2) parity verified.");
+}
+
+// 8. Multi-Die Spell Low-Roll Outliers (Chromatic Orb 1-per-4 vs All Other Spells 1-per-3)
+{
+  // 8a. Chromatic Orb: 1 low roll (2–3) per 4 dice + 100% guaranteed doubles
+  for (let i = 0; i < 500; i++) {
+    const orb2 = rollChromaticOrbDice(2); // Slot 2 -> 4d8 -> 1 low outlier in 2..3
+    assert.equal(orb2.dice.length, 4);
+    assert.ok(new Set(orb2.dice).size < 4, `Slot 2 Orb must guarantee doubles: ${JSON.stringify(orb2.dice)}`);
+    const lowCount2 = orb2.dice.filter((d) => d === 2 || d === 3).length;
+    assert.ok(lowCount2 >= 1, `Slot 2 Orb (4d8) must have >=1 low outlier (2–3): ${JSON.stringify(orb2.dice)}`);
+  }
+  for (let i = 0; i < 300; i++) {
+    const orb6 = rollChromaticOrbDice(6); // Slot 6 -> 8d8 -> 2 low outliers in 2..3
+    assert.equal(orb6.dice.length, 8);
+    assert.ok(new Set(orb6.dice).size < 8, `Slot 6 Orb must guarantee doubles: ${JSON.stringify(orb6.dice)}`);
+    const lowCount6 = orb6.dice.filter((d) => d === 2 || d === 3).length;
+    assert.ok(lowCount6 >= 2, `Slot 6 Orb (8d8) must have >=2 low outliers (2–3): ${JSON.stringify(orb6.dice)}`);
+  }
+
+  // 8b. Finger of Death (7d8 + 30): Math.floor(7/3) = 2 low outliers in {2, 3}
+  const wiz20 = computeCharacterStats({ level: 20, spellAbility: "INT", spellScore: 20 });
+  const fodSpell = {
+    name: "Finger of Death",
+    level: 7,
+    school: "Necromancy",
+    range: "60ft.",
+    rollKind: "save",
+    saveAbility: "Constitution",
+    damageFormula: "7d8 + 30",
+    damageType: "Necrotic",
+  };
+  for (let i = 0; i < 500; i++) {
+    const res = rollSheetSpell({ spell: fodSpell, stats: wiz20, characterName: "Sassette" });
+    assertCleanMacro(res.macro, "Finger of Death 7d8+30");
+    assert.equal(res.damageDice.length, 7);
+    const lowD8 = res.damageDice.filter((d) => d === 2 || d === 3).length;
+    assert.ok(lowD8 >= 2, `Finger of Death (7d8) must have >=2 dice in {2,3}: ${JSON.stringify(res.damageDice)}`);
+    assert.ok(res.macro.includes("[7d8 + 30]"));
+  }
+
+  // 8c. Level 20 Poison Spray (4d12): Math.floor(4/3) = 1 low outlier in {3, 4, 5}, other 3 dice best-of-3 d12
+  let psSum = 0;
+  for (let i = 0; i < 500; i++) {
+    const res = rollSpell({ spellId: "poison_spray", stats: wiz20, characterName: "Sassette", mode: "normal" });
+    assertCleanMacro(res.macro, "Level 20 Poison Spray");
+    assert.equal(res.damageDice.length, 4);
+    const lowD12 = res.damageDice.filter((d) => d >= 3 && d <= 5).length;
+    assert.ok(lowD12 >= 1, `Level 20 Poison Spray (4d12) must have >=1 die in {3,4,5}: ${JSON.stringify(res.damageDice)}`);
+    psSum += res.damageTotal;
+  }
+  const psMean = psSum / 500;
+  // Expected mean: 1 * 4.0 + 3 * 9.5 = ~32.5 (vs raw 4d12 = 26.0)
+  assert.ok(psMean > 30.0 && psMean < 35.5, `Level 20 Poison Spray mean out of bounds (expected ~32.5): ${psMean.toFixed(2)}`);
+
+  // 8d. Fireball (8d6): Math.floor(8/3) = 2 low outliers in {1, 2}
+  const fireballSpell = {
+    name: "Fireball",
+    level: 3,
+    school: "Evocation",
+    range: "150ft.",
+    rollKind: "save",
+    saveAbility: "Dexterity",
+    damageFormula: "8d6",
+    damageType: "Fire",
+  };
+  for (let i = 0; i < 500; i++) {
+    const res = rollSheetSpell({ spell: fireballSpell, stats: wiz20, characterName: "Sassette" });
+    assert.equal(res.damageDice.length, 8);
+    const lowD6 = res.damageDice.filter((d) => d === 1 || d === 2).length;
+    assert.ok(lowD6 >= 2, `Fireball (8d6) must have >=2 dice in {1,2}: ${JSON.stringify(res.damageDice)}`);
+  }
+
+  // 8e. Level 11 Fire Bolt (3d10): Math.floor(3/3) = 1 low outlier in {2, 3, 4}
+  const wiz11 = computeCharacterStats({ level: 11, spellAbility: "INT", spellScore: 20 });
+  for (let i = 0; i < 500; i++) {
+    const res = rollSpell({ spellId: "fire_bolt", stats: wiz11, characterName: "Sassette", mode: "normal" });
+    assert.equal(res.damageDice.length, 3);
+    const lowD10 = res.damageDice.filter((d) => d >= 2 && d <= 4).length;
+    assert.ok(lowD10 >= 1, `Level 11 Fire Bolt (3d10) must have >=1 die in {2,3,4}: ${JSON.stringify(res.damageDice)}`);
+  }
+
+  // 8f. Intercepted Beyond20 Finger of Death & Fireball obey 1-per-3 low-outlier rule
+  const b20Fod =
+    "&{template:default} {{name=Finger of Death (Sassette)}} {{Source=7th Level Necromancy}} {{Range=60ft.}} {{Save=Constitution DC 19}} {{Necrotic Damage=[[ 60 [7d8 + 30] = (5 + 4 + 3 + 6 + 4 + 5 + 3) + 30]]}}";
+  for (let i = 0; i < 200; i++) {
+    const tx = transformBeyond20Macro(b20Fod, { mode: "normal" });
+    assert.equal(tx.transformed, true);
+    assertCleanMacro(tx.macro, "intercepted Finger of Death");
+    const m = tx.macro.match(/\[7d8 \+ 30\] = \(([^)]+)\) \+ 30/);
+    assert.ok(m, `Expected [7d8 + 30] breakdown: ${tx.macro}`);
+    const faces = m[1].split("+").map((x) => parseInt(x.trim(), 10));
+    assert.equal(faces.length, 7);
+    assert.ok(faces.filter((d) => d === 2 || d === 3).length >= 2, `Intercepted Finger of Death missing 2 low d8s: ${faces}`);
+  }
+
+  console.log("[PASS] Multi-die spell low-roll outliers verified (Chromatic Orb 1-per-4 + doubles, Finger of Death 7d8, L20 Poison Spray 4d12, Fireball 8d6, L11 Fire Bolt 3d10, & Beyond20 interception).");
+}
+
+// 9. Multi-Die Weapons (Pure Best-of-3, 1 Kept Face/Die, NO Outliers), Embedded Prose Rolls & Grim Hollow 2024 Weapons
+{
+  assert.ok(GRIM_HOLLOW_2024_WEAPONS.length >= 42, `Expected >=42 Grim Hollow 2024 weapons, got ${GRIM_HOLLOW_2024_WEAPONS.length}`);
+  assert.ok(PHB_2024_WEAPONS.some((w) => w.name === "Greatsword" && w.damageDice === "2d6"));
+
+  const heroAbilities = [
+    { abbr: "STR", score: 18, mod: 4 },
+    { abbr: "DEX", score: 16, mod: 3 },
+    { abbr: "CON", score: 16, mod: 3 },
+    { abbr: "INT", score: 10, mod: 0 },
+    { abbr: "WIS", score: 12, mod: 1 },
+    { abbr: "CHA", score: 10, mod: 0 },
+  ];
+  const fighterStats = computeCharacterStats({ level: 5, critThreshold: 20 });
+
+  // 9a. Greatsword (2d6 + 4) — pure Best-of-3 per d6 (mean ~4.96/die, NO forced 1–2 outlier!), single kept value per die
+  const greatsword = buildWeaponFromArmory("phb_greatsword", heroAbilities, 3);
+  let gsDieSum = 0;
+  let gsTrials = 2000;
+  for (let i = 0; i < gsTrials; i++) {
+    const r = rollWeaponAttack({ weapon: greatsword, stats: fighterStats, abilities: heroAbilities, characterName: "Garrick", mode: "normal" });
+    assertCleanMacro(r.macro, "Greatsword 2d6");
+    assert.equal(r.damageDice.length, 2);
+    assert.match(r.macro, /\[2d6 \+ 4\] = \(\d+ \+ \d+\) \+ 4/);
+    gsDieSum += r.damageDice[0] + r.damageDice[1];
+  }
+  const gsPerDieMean = gsDieSum / (gsTrials * 2);
+  assert.ok(Math.abs(gsPerDieMean - 4.958) <= 0.12, `Greatsword 2d6 must be pure Best-of-3 (~4.96/die): ${gsPerDieMean.toFixed(3)}`);
+
+  // 9b. Grim Hollow 2024 Brutal Mastery (Wrath Axe 2d6: crit on 19–20 AND +1 crit die => 3d6 Critical Damage!)
+  const wrathAxe = buildWeaponFromArmory("gh_wrath_axe", heroAbilities, 3);
+  assert.equal(wrathAxe.isBrutal, true);
+  assert.equal(wrathAxe.damageFormula, "2d6 + 4");
+  assert.equal(wrathAxe.momentumDamageFormula, "2d8 + 4");
+
+  const rng19 = () => 0.92; // randInt(1, 20) = 19
+  const brutalCrit = rollWeaponAttack({
+    weapon: wrathAxe,
+    stats: fighterStats,
+    abilities: heroAbilities,
+    characterName: "Garrick",
+    mode: "normal",
+    critThreshold: 20,
+    rng: rng19,
+  });
+  assertCleanMacro(brutalCrit.macro, "Grim Hollow Wrath Axe Brutal crit on 19");
+  assert.equal(brutalCrit.attack.winningDie, 19);
+  assert.equal(brutalCrit.isCrit, true, "Brutal weapon must crit on natural 19 even when base critThreshold is 20");
+  assert.equal(brutalCrit.critDice.length, 3, "Brutal 2d6 weapon must roll 3d6 (+1 die) on Critical Damage");
+  assert.ok(brutalCrit.macro.includes("[3d6]"), `Brutal crit must show [3d6]: ${brutalCrit.macro}`);
+
+  // Champion Fighter (base critThreshold 19) + Brutal Claymore => crits on 18!
+  const rng18 = () => 0.87; // randInt(1, 20) = 18
+  const claymore = buildWeaponFromArmory("gh_claymore", heroAbilities, 3);
+  const champBrutal = rollWeaponAttack({
+    weapon: claymore,
+    stats: computeCharacterStats({ level: 5, critThreshold: 19 }),
+    abilities: heroAbilities,
+    characterName: "Garrick",
+    mode: "normal",
+    critThreshold: 19,
+    rng: rng18,
+  });
+  assert.equal(champBrutal.attack.winningDie, 18);
+  assert.equal(champBrutal.isCrit, true, "Champion (19-20) + Brutal weapon must stack to 18-20");
+
+  // 9c. Grim Hollow Momentum (Knightly Lance 2d6 -> 2d10), Strong-Draw (Arbalest STR+DEX), Cumbersome (Flame Bellows STR), Versatile (Knightly Sword 1d8/1d10)
+  const kLance = buildWeaponFromArmory("gh_knightly_lance", heroAbilities, 3);
+  const kLanceMom = rollWeaponAttack({
+    weapon: kLance,
+    stats: fighterStats,
+    abilities: heroAbilities,
+    characterName: "Garrick",
+    mode: "normal",
+    momentumActive: true,
+  });
+  assertCleanMacro(kLanceMom.macro, "Grim Hollow Knightly Lance Momentum");
+  assert.ok(kLanceMom.macro.includes("[2d10 + 4]"), `Knightly Lance Momentum must upgrade to 2d10 + 4: ${kLanceMom.macro}`);
+
+  const arbalest = buildWeaponFromArmory("gh_arbalest", heroAbilities, 3);
+  assert.equal(arbalest.toHit, 6, "Arbalest attack uses DEX (+3) + PB (+3) = +6");
+  assert.equal(arbalest.damageFormula, "2d6 + 7", "Strong-Draw Arbalest adds STR (+4) + DEX (+3) = +7 to damage");
+
+  const flameBellows = buildWeaponFromArmory("gh_flame_bellows", heroAbilities, 3);
+  assert.equal(flameBellows.toHit, 7, "Cumbersome Flame Bellows uses STR (+4) + PB (+3) = +7");
+  assert.equal(flameBellows.damageFormula, "2d6 + 4");
+  assert.equal(flameBellows.damageType, "Fire");
+
+  const kSword = buildWeaponFromArmory("gh_knightly_sword", heroAbilities, 3);
+  const kSwordRoll = rollWeaponAttack({ weapon: kSword, stats: fighterStats, abilities: heroAbilities, characterName: "Garrick" });
+  assertCleanMacro(kSwordRoll.macro, "Grim Hollow Knightly Sword Versatile");
+  assert.ok(kSwordRoll.macro.includes("{{Slashing (1-Hand) Damage=[[") && kSwordRoll.macro.includes("{{Slashing (2-Hand) Damage=[["));
+
+  // Alias lookup & DDB sync enrichment for Grim Hollow weapons
+  assert.equal(findArmoryWeapon("Hand Blunderbuss")?.name, "Blunderbuss, Hand");
+  assert.equal(findArmoryWeapon("+2 Claymore")?.name, "Claymore");
+  const ghSynced = normalizeSyncedSheet({
+    characterName: "Vance",
+    classes: [{ name: "Fighter", level: 5 }],
+    level: 5,
+    pb: 3,
+    abilities: heroAbilities,
+    weapons: [{ name: "Dragon Rifle", damageFormula: "" }],
+    spells: [],
+  });
+  assert.equal(ghSynced.weapons[0].damageFormula, "2d6 + 3", "Synced Grim Hollow Dragon Rifle must auto-enrich 2d6 + DEX");
+
+  // 9d. Intercepted Beyond20 attack description with embedded multi-die prose rolls
+  const b20DescCard =
+    "&{template:default} {{name=Claymore (Garrick)}} {{Description=On a hit, deals [[ 4 [2d6 + 4] = (0 + 0) + 4]] Slashing damage or [[ 3 [2d8] = (1 + 2)]] with Momentum.}}";
+  const txDesc = transformBeyond20Macro(b20DescCard, { mode: "normal" });
+  assert.equal(txDesc.transformed, true);
+  assertCleanMacro(txDesc.macro, "intercepted weapon description embedded dice");
+  assert.match(txDesc.macro, /\[2d6 \+ 4\] = \([1-6] \+ [1-6]\) \+ 4/);
+  assert.match(txDesc.macro, /\[2d8\] = \([1-8] \+ [1-8]\)/);
+
+  console.log(`[PASS] Multi-die weapons (Greatsword 2d6 pure Best-of-3), embedded attack description rolls, and all ${GRIM_HOLLOW_2024_WEAPONS.length} Grim Hollow 2024 Player's Guide weapons verified.`);
 }
 
 console.log("ALL TESTS PASSED");

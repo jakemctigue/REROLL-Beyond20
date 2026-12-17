@@ -391,6 +391,37 @@ select:focus {
   gap: 6px;
 }
 
+.armory-bar {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.badge-gh {
+  background: rgba(247, 123, 7, 0.16);
+  border: 1px solid rgba(247, 123, 7, 0.45);
+  color: #fdba74;
+}
+
+.weapon-sub-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.remove-btn {
+  padding: 4px 7px;
+  color: var(--muted);
+}
+
+.remove-btn:hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
 .spells-stack {
   display: flex;
   flex-direction: column;

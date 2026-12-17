@@ -387,8 +387,19 @@
       }, 0);
       const extraHit = customToHitById[itemIdKey] || 0;
       const extraDmgFlat = customDmgById[itemIdKey] || 0;
-      const baseDice = def.damage?.diceString || "1d4";
-      const totalMod = abilityMod + magicBonus + extraDmgFlat;
+      const descText = stripHtml(def.snippet || def.description || "");
+      const descDmgMatch = descText.match(
+        /\b(\d+d\d+)\s*(Acid|Bludgeoning|Cold|Fire|Force|Lightning|Necrotic|Piercing|Poison|Psychic|Radiant|Slashing|Thunder)?\s*damage\b/i
+      );
+      const baseDice = def.damage?.diceString || (descDmgMatch ? descDmgMatch[1] : "1d4");
+      const cumbersome = props.some((p) => /cumbersome/i.test(p)) || /\bcumbersome\b/i.test(descText);
+      const strongDraw =
+        props.some((p) => /strong-draw/i.test(p)) ||
+        /\bstrong-draw\b/i.test(descText);
+      const effectiveAbilityMod = cumbersome ? strMod : abilityMod;
+      const effectiveAbilityKey = cumbersome ? "STR" : abilityKey;
+      const dmgStatMod = strongDraw ? strMod + dexMod : effectiveAbilityMod;
+      const totalMod = dmgStatMod + magicBonus + extraDmgFlat;
       const dmgFormula = formatDiceWithMod(baseDice, totalMod);
 
       // Versatile 2-Handed dice
@@ -405,6 +416,23 @@
       const versatileDamageFormula = versatileBaseDice
         ? formatDiceWithMod(versatileBaseDice, totalMod)
         : "";
+
+      // Grim Hollow Momentum dice (from properties or description)
+      const momentumProp = (def.properties || []).find((p) =>
+        /momentum/i.test(String(p?.name || ""))
+      );
+      const momMatch =
+        String(momentumProp?.notes || "").match(/(\d+d\d+)/i) ||
+        descText.match(/momentum\s*\(\s*(\d+d\d+)\s*\)/i);
+      const momentumDamageFormula = momMatch
+        ? formatDiceWithMod(momMatch[1], totalMod)
+        : "";
+      const isBrutal =
+        /\bbrutal\b/i.test(propsStr) ||
+        /\bbrutal\b/i.test(descText) ||
+        /\bbrutal\b/i.test(
+          def.weaponBehaviors?.[0]?.properties?.find?.((p) => p.name)?.name || ""
+        );
 
       // Additional / conditional damage modifiers on magic weapons (e.g. Dragonlance, Holy Avenger, Flame Tongue)
       const extraDamages = [];
@@ -434,16 +462,20 @@
         baseName: def.name,
         attackType: isRanged ? "Ranged Weapon" : "Melee Weapon",
         range: rangeStr,
-        toHit: abilityMod + pb + magicBonus + extraHit,
+        toHit: effectiveAbilityMod + pb + magicBonus + extraHit,
         damageFormula: dmgFormula,
         versatileDamageFormula,
-        damageType: def.damageType || "Piercing",
+        momentumDamageFormula,
+        damageType: def.damageType || (descDmgMatch?.[2] ? capitalizeWord(descDmgMatch[2]) : "Piercing"),
         extraDamages,
-        abilityMod,
-        abilityKey,
+        abilityMod: effectiveAbilityMod,
+        abilityKey: effectiveAbilityKey,
         magicBonus,
         finesse,
         twoHanded,
+        cumbersome,
+        strongDraw,
+        isBrutal,
         proficient: true,
         mastery: def.weaponBehaviors?.[0]?.properties?.find?.((p) => p.name)?.name || "",
         properties: propsStr,
