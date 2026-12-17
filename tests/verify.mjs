@@ -86,14 +86,14 @@ function assertCleanMacro(macro, ctx) {
   }
 }
 
-// 1. Manifest V3 v0.7.0-beta (REROLL for beyond20) & PNG Icons validation
+// 1. Manifest V3 v0.7.1-beta (REROLL for beyond20) & PNG Icons validation
 {
   const manifestPath = path.join(rootDir, "manifest.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   assert.equal(manifest.manifest_version, 3, "manifest_version must be 3");
   assert.equal(manifest.name, "REROLL for beyond20", "manifest.name must be REROLL for beyond20");
-  assert.equal(manifest.version, "0.7.0", "manifest.version must be 0.7.0");
-  assert.equal(manifest.version_name, "0.7.0-beta", "manifest.version_name must be 0.7.0-beta");
+  assert.equal(manifest.version, "0.7.1", "manifest.version must be 0.7.1");
+  assert.equal(manifest.version_name, "0.7.1-beta", "manifest.version_name must be 0.7.1-beta");
   assert.match(manifest.version, /^\d+(\.\d+){0,3}$/, "MV3 version must be numeric dot-separated");
   assert.ok(
     (manifest.web_accessible_resources?.[0]?.resources || []).includes("src/rules-2025.mjs"),
@@ -125,7 +125,7 @@ function assertCleanMacro(macro, ctx) {
       assert.equal(buf[3], 0x47, `${rel} invalid PNG byte 3`);
     }
   }
-  console.log("[PASS] Manifest V3 v0.7.0-beta (REROLL for beyond20) structure, web_accessible_resources, and PNG icons verified.");
+  console.log("[PASS] Manifest V3 v0.7.1-beta (REROLL for beyond20) structure, web_accessible_resources, and PNG icons verified.");
 }
 
 // 2. Monte Carlo verification: Best-of-2 d20, Uncapped Best-of-3 Damage, 100% Chromatic Orb Doubles
@@ -1391,6 +1391,79 @@ function assertCleanMacro(macro, ctx) {
   assert.match(txDesc.macro, /\[2d8\] = \([1-8] \+ [1-8]\)/);
 
   console.log(`[PASS] Multi-die weapons (Greatsword 2d6 pure Best-of-3), embedded attack description rolls, and all ${GRIM_HOLLOW_2024_WEAPONS.length} Grim Hollow 2024 Player's Guide weapons verified.`);
+}
+
+// 10. Guidance (+1d4) Switch on Ability Checks, Skills, Initiative & Intercepted Beyond20 Checks (NOT Saves/Attacks)
+{
+  // 10a. REROLL rollD20Check with guidance: true on Skill, Ability Check, & Initiative
+  let d4Sum = 0;
+  for (let i = 0; i < 1000; i++) {
+    const sk = rollD20Check({ title: "Arcana (+10)", bonus: 10, characterName: "Sassette", mode: "normal", guidance: true });
+    assertCleanMacro(sk.macro, "Arcana with Guidance");
+    assert.match(sk.macro, /\{\{Arcana \(\+10\)=\{\[\[ \d+ \[1d20 \+ 10 \+ 1d4\] = \(\d+\) \+ 10 \+ \([1-4]\)\]\]\}\}\}/);
+    assert.ok(sk.attack.blessVal >= 1 && sk.attack.blessVal <= 4);
+    d4Sum += sk.attack.blessVal;
+  }
+  const d4Mean = d4Sum / 1000;
+  // Best-of-3 d4 exact mean is 220/64 = 3.4375
+  assert.ok(Math.abs(d4Mean - 3.4375) <= 0.15, `Guidance 1d4 mean out of bounds for Best-of-3 (expected ~3.44): ${d4Mean.toFixed(3)}`);
+
+  const abChk = rollD20Check({ title: "Intelligence (+4)", bonus: 4, characterName: "Sassette", mode: "normal", guidance: true });
+  assertCleanMacro(abChk.macro, "Ability Check with Guidance");
+  assert.ok(abChk.macro.includes("[1d20 + 4 + 1d4]"));
+
+  const initG = rollD20Check({ title: "Initiative (+3)", bonus: 3, characterName: "Sassette", mode: "normal", guidance: true, includeTracker: true });
+  assertCleanMacro(initG.macro, "Initiative with Guidance");
+  assert.ok(initG.macro.includes("[1d20 + 3 + 1d4]"));
+  assert.ok(initG.macro.endsWith(`[[${initG.attack.total} &{tracker}]]`));
+
+  // Guidance must NOT apply to Saving Throws or Death Saves
+  const wisSave = rollD20Check({ title: "Wisdom Save (+4)", bonus: 4, characterName: "Sassette", mode: "normal", guidance: true, bless: false });
+  assertCleanMacro(wisSave.macro, "Wisdom Save ignores Guidance");
+  assert.ok(!wisSave.macro.includes("1d4"), `Guidance must NOT apply to Saving Throws: ${wisSave.macro}`);
+
+  const deathSave = rollD20Check({ title: "Death Saving Throw", bonus: 0, characterName: "Sassette", mode: "normal", guidance: true, bless: false });
+  assert.ok(!deathSave.macro.includes("1d4"), `Guidance must NOT apply to Death Saves: ${deathSave.macro}`);
+
+  // 10b. Live Beyond20 interceptor with guidance: true
+  const txSkillG = transformBeyond20Macro(
+    "&{template:default} {{name=Sassette}} {{Perception (+5)={[[ 14 [1d20 + 5] = (9) + 5]]}}}",
+    { mode: "normal", guidance: true }
+  );
+  assert.equal(txSkillG.transformed, true);
+  assertCleanMacro(txSkillG.macro, "intercepted Beyond20 Perception + Guidance");
+  assert.match(txSkillG.macro, /\[1d20 \+ 5 \+ 1d4\] = \(\d+\) \+ 5 \+ \([1-4]\)/);
+
+  // Must not double-add + 1d4 if Beyond20 already included + 1d4
+  const txAlreadyG = transformBeyond20Macro(
+    "&{template:default} {{name=Sassette}} {{Perception (+5)={[[ 17 [1d20 + 5 + 1d4] = (9) + 5 + (3)]]}}}",
+    { mode: "normal", guidance: true }
+  );
+  assert.equal((txAlreadyG.macro.match(/1d4/g) || []).length, 1, `Must not duplicate 1d4: ${txAlreadyG.macro}`);
+
+  // Intercepted Beyond20 Initiative + Guidance updates &{tracker} with d4 included
+  const txInitG = transformBeyond20Macro(
+    "&{template:default} {{name=Sassette}} {{Initiative (+3)={[[ 12 [1d20 + 3] = (9) + 3]]}}}  [[12 &{tracker}]]",
+    { mode: "normal", guidance: true }
+  );
+  assertCleanMacro(txInitG.macro, "intercepted Beyond20 Initiative + Guidance");
+  assert.ok(txInitG.macro.includes("[1d20 + 3 + 1d4]"));
+  assert.ok(txInitG.macro.endsWith(`[[${txInitG.winningTotal} &{tracker}]]`));
+
+  // Intercepted Beyond20 Saving Throw and Attack MUST ignore guidance: true
+  const txSaveNoG = transformBeyond20Macro(
+    "&{template:default} {{name=Sassette}} {{Dexterity Save (+3)={[[ 12 [1d20 + 3] = (9) + 3]]}}}",
+    { mode: "normal", guidance: true }
+  );
+  assert.ok(!txSaveNoG.macro.includes("1d4"), `Intercepted Save must ignore Guidance: ${txSaveNoG.macro}`);
+
+  const txAtkNoG = transformBeyond20Macro(
+    "&{template:default} {{name=Sassette}} {{Rapier={[[ 16 [1d20 + 6] = (10) + 6]]}}} {{Piercing Damage=[[ 8 [1d8 + 3] = (5) + 3]]}}",
+    { mode: "normal", guidance: true }
+  );
+  assert.ok(!txAtkNoG.macro.includes("1d4"), `Intercepted Attack must ignore Guidance: ${txAtkNoG.macro}`);
+
+  console.log("[PASS] Guidance (+1d4) switch verified on Ability Checks, Skills, Initiative, and Beyond20 interception (excluded from Saves & Attacks).");
 }
 
 console.log("ALL TESTS PASSED");

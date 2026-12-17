@@ -1,14 +1,14 @@
-# REROLL for beyond20 — Chrome Extension (`0.7.0-beta`)
+# REROLL for beyond20 — Chrome Extension (`0.7.1-beta`)
 
 A zero-build-step **Manifest V3 Chrome Extension** compatible with **all D&D Beyond classes, subclasses, and multiclass builds** under the **2024/2025 D&D ruleset** — both as a full-sheet companion roller AND as a **live Roll20 interceptor** that automatically upgrades rolls clicked directly through **Beyond20** on D&D Beyond.
 
 **GitHub Repository:** https://github.com/jakemctigue/REROLL-Beyond20
 
-## Features (`0.7.0-beta`)
+## Features (`0.7.1-beta`)
 - **Live Beyond20 Roll Interception in Roll20 (`Intercept Beyond20` — On by Default):**
   - Automatically intercepts outgoing **Beyond20** `&{template:default}` chat posts in Roll20 before they send, rewriting every roll on the fly while preserving Beyond20's exact card layout, custom weapon names, Versatile `1-Hand`/`2-Hand` rows, conditional magic-item damages, embedded prose rolls in attack descriptions, and recalculated `Totals`:
     - **Attacks** → Best-of-2 `d20` (single die shown, kept `{box}` first, zero `1d0` markers) + honors your active **Crit / Advantage / Elven Accuracy** mode in REROLL (automatically generating `<Type> Critical Damage` & Combined Totals when a Crit triggers).
-    - **Saves, Ability Checks, Skills & Initiative** → Best-of-3 `d20` (single die shown, Crit mode support, and automatically updates Roll20's `[[total &{tracker}]]` on Initiative).
+    - **Saves, Ability Checks, Skills & Initiative** → Best-of-3 `d20` (single die shown, Crit mode support, **`+ Guidance (1d4)`** toggle for Ability Checks, Skills & Initiative, and automatically updates Roll20's `[[total &{tracker}]]` on Initiative).
     - **Damage & Healing** → Uncapped Best-of-3 per nominal die (1 kept face shown per die), with natural low-roll outliers on multi-die spells, **Chromatic Orb** 100% guaranteed doubles, and recalculated `Total Damage` / `Total 1-Handed Damage` / `Total 2-Handed Damage` / `Total Combined` rows.
 - **Natural Low-Roll Outliers on Multi-Die Spells (Both REROLL & Intercepted Beyond20):**
   - **Chromatic Orb:** 1 low `d8` (`2–3`) for every **4 dice** rolled (`Math.floor(dice / 4)`: Slot 2 `4d8` → 1 low roll; Slot 6 `8d8` → 2 low rolls), while remaining dice roll Best-of-3 and **100% matching doubles** are still guaranteed.
@@ -25,7 +25,7 @@ A zero-build-step **Manifest V3 Chrome Extension** compatible with **all D&D Bey
 ## How to Load in Chrome (Unpacked)
 1. Clone or use `C:\Users\Jake\REROLL-Beyond20`.
 2. Open Chrome → `chrome://extensions` → enable **Developer mode**.
-3. Click **Load unpacked** → `C:\Users\Jake\REROLL-Beyond20` *(or click **Reload** to update to `0.7.0-beta`)*.
+3. Click **Load unpacked** → `C:\Users\Jake\REROLL-Beyond20` *(or click **Reload** to update to `0.7.1-beta`)*.
 4. Reload any open **Roll20** (`app.roll20.net/editor`) and **D&D Beyond** (`dndbeyond.com/characters/*`) tabs.
 
 ## Running Automated Verification Tests

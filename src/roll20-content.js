@@ -20,6 +20,7 @@
     mode: "normal",
     critThreshold: 20,
     sortOrbDice: false,
+    guidance: false,
   };
 
   function applyStoredState(stored) {
@@ -29,6 +30,7 @@
       mode: stored.mode || "normal",
       critThreshold: Number(stored.critThreshold) || 20,
       sortOrbDice: Boolean(stored.sortOrbDice),
+      guidance: Boolean(stored.guidance),
     };
   }
 

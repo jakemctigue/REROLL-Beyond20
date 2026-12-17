@@ -1095,6 +1095,7 @@ export function rollD20Check({
   characterName = "Sassette",
   mode = "normal",
   bless = false,
+  guidance = false,
   includeTracker = false,
   effects = [],
   whisperMode = "public",
@@ -1103,10 +1104,12 @@ export function rollD20Check({
   const cleanName = sanitizeTemplateText(characterName) || "Sassette";
   const b = Math.trunc(Number(bonus) || 0);
   const rowTitle = sanitizeTemplateText(title || `Check (${formatSignedShort(b)})`);
+  const isSaveTitle = /\b(?:save|saving throw)\b/i.test(rowTitle);
+  const addD4 = isSaveTitle ? Boolean(bless) : Boolean(bless || guidance);
   const attack = rollAttack({
     mode,
     attackBonus: b,
-    bless,
+    bless: addD4,
     d20Roller: rollCheckD20,
     rng,
   });
@@ -2242,7 +2245,13 @@ function toBeyond20CritLabel(damageKey) {
  */
 export function transformBeyond20Macro(
   rawMacro,
-  { mode = "normal", critThreshold = 20, sortOrbDice = false, rng = Math.random } = {}
+  {
+    mode = "normal",
+    critThreshold = 20,
+    sortOrbDice = false,
+    guidance = false,
+    rng = Math.random,
+  } = {}
 ) {
   if (
     typeof rawMacro !== "string" ||
@@ -2325,7 +2334,19 @@ export function transformBeyond20Macro(
         }
       }
 
-      const rolledExtras = extraDice.map((ex) => ({
+      const isAbilityCheckCard =
+        cardKind === "check" &&
+        !/\b(?:save|saving throw)\b/i.test(d20Field.key);
+      const effectiveExtraDice = [...extraDice];
+      if (
+        guidance &&
+        isAbilityCheckCard &&
+        !effectiveExtraDice.some((d) => d.sign > 0 && d.count === 1 && d.sides === 4)
+      ) {
+        effectiveExtraDice.push({ sign: 1, count: 1, sides: 4 });
+      }
+
+      const rolledExtras = effectiveExtraDice.map((ex) => ({
         ...ex,
         dice: Array.from({ length: ex.count }, () => rollDamageDie(ex.sides, rng)),
       }));

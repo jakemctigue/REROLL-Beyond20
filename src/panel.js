@@ -44,6 +44,7 @@ const DEFAULT_STATE = {
   hexActive: false,
   innateSorceryActive: false,
   bless: false,
+  guidance: false,
   sortOrbDice: false,
   includeTracker: true,
   orbSlotLevel: 1,
@@ -101,6 +102,7 @@ const el = {
   wrapSortOrb: document.getElementById("wrap-sort-orb"),
   checkInterceptB20: document.getElementById("check-intercept-b20"),
   checkBless: document.getElementById("check-bless"),
+  checkGuidance: document.getElementById("check-guidance"),
   checkSortOrb: document.getElementById("check-sort-orb"),
   checkTracker: document.getElementById("check-tracker"),
   sheetTabs: document.getElementById("sheet-tabs"),
@@ -1173,6 +1175,7 @@ function renderChecksTab(sheet) {
         characterName: sheet.characterName,
         mode: state.mode,
         bless: false,
+        guidance: state.guidance,
         whisperMode: state.whisperMode,
       });
       await deliverMacroResult(result);
@@ -1235,6 +1238,7 @@ function renderChecksTab(sheet) {
         characterName: sheet.characterName,
         mode: state.mode,
         bless: false,
+        guidance: state.guidance,
         whisperMode: state.whisperMode,
       });
       await deliverMacroResult(result);
@@ -1406,6 +1410,7 @@ async function rollInitiativeNow() {
     characterName: sheet.characterName,
     mode: state.mode,
     bless: false,
+    guidance: state.guidance,
     includeTracker: Boolean(state.includeTracker),
     whisperMode: state.whisperMode,
   });
@@ -1457,6 +1462,9 @@ function renderStateToInputs() {
     el.checkInterceptB20.checked = state.interceptBeyond20 !== false;
   }
   el.checkBless.checked = Boolean(state.bless);
+  if (el.checkGuidance) {
+    el.checkGuidance.checked = Boolean(state.guidance);
+  }
   el.checkSortOrb.checked = Boolean(state.sortOrbDice);
   el.checkTracker.checked = Boolean(state.includeTracker);
   el.inputSpellFilter.value = state.spellFilter || "";
@@ -1527,6 +1535,13 @@ function bindEvents() {
     state.bless = el.checkBless.checked;
     saveState();
   });
+
+  if (el.checkGuidance) {
+    el.checkGuidance.addEventListener("change", () => {
+      state.guidance = el.checkGuidance.checked;
+      saveState();
+    });
+  }
 
   el.checkSortOrb.addEventListener("change", () => {
     state.sortOrbDice = el.checkSortOrb.checked;
