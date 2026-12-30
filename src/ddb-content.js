@@ -918,8 +918,10 @@
 
   /**
    * Layer 2: Live DOM extraction of the full D&D Beyond character sheet.
+   * Never clicks tabs or awaits timers in background tabs so Chrome timer
+   * throttling can never stall syncing from Foundry VTT or Roll20.
    */
-  async function scrapeDdbLiveDom() {
+  async function scrapeDdbLiveDom({ allowTabClicks = false } = {}) {
     const characterId = (window.location.pathname.match(/\/characters\/(\d+)/) || [])[1] || null;
 
     // 1. Character Name
@@ -961,21 +963,38 @@
         }
       }
     }
+    if (level === null) {
+      const xpEl = document.querySelector(
+        ".ddbc-character-progression-summary__xp-bar .ddbc-xp-bar__item--cur .ddbc-xp-bar__label, .ct-character-progression-summary__xp-bar .ct-xp-bar__item--cur .ct-xp-bar__label"
+      );
+      const xpMatch = xpEl?.textContent?.match(/(\d{1,2})/);
+      if (xpMatch) {
+        let parsed = parseInt(xpMatch[1], 10);
+        if (parsed === 19) {
+          const xpData =
+            document.querySelector(
+              ".ddbc-character-progression-summary__xp-bar .ddbc-character-progression-summary__xp-data"
+            )?.textContent?.trim() || "";
+          if (xpData === "355,000 / 355,000 XP") parsed = 20;
+        }
+        if (parsed >= 1 && parsed <= 20) level = parsed;
+      }
+    }
 
     // 3. AC, Proficiency Bonus, Speed, Initiative, HP
     const ac = parseSignedInt(
       document.querySelector(
-        ".ct-armor-class-box__value, .ddbc-armor-class-box__value, .ct-combat-mobile__extra--ac .ct-combat-mobile__extra-value"
+        ".ct-armor-class-box__value, .ddbc-armor-class-box__value, .ct-combat-mobile__extra--ac .ct-combat-mobile__extra-value, .ddbc-combat-mobile__extra--ac .ddbc-combat-mobile__extra-value"
       )?.textContent
     );
     const pb = parseSignedInt(
       document.querySelector(
-        ".ct-proficiency-bonus-box__value, .ddbc-proficiency-bonus-box__value, .ct-combat-mobile__extra--proficiency .ct-combat-mobile__extra-value"
+        ".ct-proficiency-bonus-box__value, .ddbc-proficiency-bonus-box__value, .ct-combat-mobile__extra--proficiency .ct-combat-mobile__extra-value, .ddbc-combat-mobile__extra--proficiency .ddbc-combat-mobile__extra-value"
       )?.textContent
     );
     const speed = parseSignedInt(
       document.querySelector(
-        ".ct-speed-box__box-value .ct-distance-number__number, .ddbc-speed-box__box-value .ddbc-distance-number__number, .ct-speed-box .ct-speed-box__box-value"
+        ".ct-speed-box__box-value .ct-distance-number__number, .ddbc-speed-box__box-value .ddbc-distance-number__number, .ct-speed-box .ct-speed-box__box-value, .ct-combat-mobile__extra--speed .ct-combat-mobile__extra-value, .ddbc-combat-mobile__extra--speed .ddbc-combat-mobile__extra-value"
       )?.textContent
     );
 
@@ -1005,10 +1024,10 @@
       else if (lbl.includes("TEMP")) hpTemp = val;
     }
 
-    // 4. All 6 Ability Scores & Modifiers
+    // 4. All 6 Ability Scores & Modifiers (desktop + tablet + mobile responsive layouts)
     const abilities = [];
     const abilityCards = document.querySelectorAll(
-      ".ct-quick-info__ability, .ddbc-quick-info__ability, .ddbc-ability-summary, .ct-ability-summary"
+      ".ct-quick-info__ability, .ddbc-quick-info__ability, .ct-main-tablet__ability, .ddbc-main-tablet__ability, .ct-main-mobile__ability, .ddbc-main-mobile__ability, .ddbc-ability-summary, .ct-ability-summary"
     );
     const seenAbbrs = new Set();
     for (const card of abilityCards) {
@@ -1115,15 +1134,23 @@
     }
 
     // 7. Non-destructive quick scan of Actions, Spells & Features tabs
+    // ONLY click hidden DDB tabs when explicitly requested on a visible foreground tab
     let weapons = scrapeVisibleAttacks();
     let spellScan = scrapeVisibleSpells();
     let features = scrapeVisibleFeatures();
 
-    const tabButtons = Array.from(
-      document.querySelectorAll(
-        '.ct-primary-box__tab, .ddbc-primary-box__tab, [class*="primary-box"] nav button, [class*="primary-box"] [role="tab"]'
-      )
-    );
+    const canClickTabs =
+      allowTabClicks &&
+      typeof document.visibilityState === "string" &&
+      document.visibilityState === "visible";
+
+    const tabButtons = canClickTabs
+      ? Array.from(
+          document.querySelectorAll(
+            '.ct-primary-box__tab, .ddbc-primary-box__tab, [class*="primary-box"] nav button, [class*="primary-box"] [role="tab"]'
+          )
+        )
+      : [];
     if (tabButtons.length > 0) {
       const originalActive =
         tabButtons.find(
@@ -1351,10 +1378,11 @@
 
   async function scrapeFullDdbSheet() {
     const characterId = (window.location.pathname.match(/\/characters\/(\d+)/) || [])[1] || null;
-    const [apiData, domData] = await Promise.all([
-      fetchDdbCharacterApi(characterId).catch(() => null),
-      scrapeDdbLiveDom().catch(() => null),
-    ]);
+    const apiData = await fetchDdbCharacterApi(characterId).catch(() => null);
+    const needTabClicks =
+      document.visibilityState === "visible" &&
+      (!apiData || (!apiData.weapons?.length && !apiData.spells?.length));
+    const domData = await scrapeDdbLiveDom({ allowTabClicks: needTabClicks }).catch(() => null);
     const rawSheet = mergeApiAndDom(apiData, domData);
     const castAbbr = rawSheet.spellcastingAbility || "INT";
     const castObj = (rawSheet.abilities || []).find((a) => a.abbr === castAbbr);
@@ -1372,26 +1400,44 @@
   }
 
   chrome.runtime.onMessage.addListener((req, _sender, sendResponse) => {
-    if (!req || (req.type !== "SCRAPE_DDB_SHEET" && req.type !== "SCRAPE_DDB_STATS")) {
-      return false;
+    if (!req || typeof req !== "object") return false;
+
+    if (req.type === "SCRAPE_DDB_DOM") {
+      scrapeDdbLiveDom({ allowTabClicks: false })
+        .then((domData) => sendResponse({ ok: true, domData }))
+        .catch((err) =>
+          sendResponse({ ok: false, reason: "SCRAPE_DOM_ERROR", detail: String(err) })
+        );
+      return true;
     }
-    scrapeFullDdbSheet()
-      .then((result) => sendResponse({ ok: true, ...result }))
-      .catch((err) =>
-        sendResponse({ ok: false, reason: "SCRAPE_ERROR", detail: String(err) })
-      );
-    return true;
+
+    if (req.type === "SCRAPE_DDB_SHEET" || req.type === "SCRAPE_DDB_STATS") {
+      scrapeFullDdbSheet()
+        .then((result) => sendResponse({ ok: true, ...result }))
+        .catch((err) =>
+          sendResponse({ ok: false, reason: "SCRAPE_ERROR", detail: String(err) })
+        );
+      return true;
+    }
+
+    return false;
   });
 
   function mountFloatingDrawer() {
+    if (!/\/characters\/\d+(?:[/?#]|$)/i.test(window.location.pathname)) {
+      return;
+    }
+    const prevDrawer = document.getElementById("reroll-b20-drawer");
+    const wasOpen = prevDrawer?.style?.display === "block";
     document.getElementById("bladesinger-beta-launcher")?.remove();
     document.getElementById("bladesinger-beta-drawer")?.remove();
-    if (document.getElementById("reroll-b20-launcher")) return;
+    document.getElementById("reroll-b20-launcher")?.remove();
+    prevDrawer?.remove();
 
     const launcher = document.createElement("button");
     launcher.id = "reroll-b20-launcher";
     launcher.type = "button";
-    launcher.textContent = "REROLL · beyond20";
+    launcher.textContent = wasOpen ? "Close REROLL" : "REROLL · beyond20";
     Object.assign(launcher.style, {
       position: "fixed",
       right: "18px",
@@ -1421,7 +1467,7 @@
       maxHeight: "calc(100vh - 84px)",
       maxWidth: "calc(100vw - 36px)",
       zIndex: "2147483640",
-      display: "none",
+      display: wasOpen ? "block" : "none",
       borderRadius: "14px",
       overflow: "hidden",
       border: "1px solid rgba(228, 186, 92, 0.55)",
@@ -1443,7 +1489,7 @@
     document.body.appendChild(drawer);
     document.body.appendChild(launcher);
 
-    let open = false;
+    let open = wasOpen;
     launcher.addEventListener("click", () => {
       open = !open;
       drawer.style.display = open ? "block" : "none";

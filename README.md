@@ -1,10 +1,12 @@
-# REROLL for beyond20 — Chrome Extension (`0.8.0-beta`)
+# REROLL for beyond20 — Chrome Extension (`0.8.1-beta`)
 
 A zero-build-step **Manifest V3 Chrome Extension** compatible with **all D&D Beyond classes, subclasses, and multiclass builds** under the **2024/2025 D&D ruleset** — supporting **both Roll20 and Foundry VTT** in the same browser window, both as a full-sheet companion roller AND as a **live Beyond20 roll interceptor**.
 
 **GitHub Repository:** https://github.com/jakemctigue/REROLL-Beyond20
 
-## Features (`0.8.0-beta`)
+## Features (`0.8.1-beta`)
+- **Resilient Automatic D&D Beyond Tab Syncing:**
+  - Matches **all** D&D Beyond character URLs (`/characters/<id>`, `/profile/<user>/characters/<id>`, `/campaigns/<id>/characters/<id>`), auto-syncs when opened next to a D&D Beyond tab, auto-reattaches after extension reload without needing a manual tab refresh, and fetches directly via Character Service v5 in the service worker so background-throttled or Memory-Saver-discarded D&D Beyond tabs still sync completely while you play in Foundry VTT or Roll20.
 - **Foundry VTT Compatibility (`V10`–`V14`) with Exact Beyond20 Parity:**
   - Automatically detects any **Foundry VTT** tab open in the **same browser window** (self-hosted `localhost`/LAN/custom domain `/game`, The Forge, Molten Hosting, Sqyre, FoundryServer) alongside Roll20, with an `Auto / Foundry / Roll20` target selector.
   - Renders authentic Beyond20 `.beyond20-message` HTML chat cards (including dark-mode styling, character avatar header, collapsible `<details>` spell/weapon/feature cards with clickable inline dice, green/red/blue crit/fail highlighting, `.beyond20-healing` & `.beyond20-critical-damage` styling, and Beyond20 `Totals` / `Combined` summaries).
@@ -27,7 +29,7 @@ A zero-build-step **Manifest V3 Chrome Extension** compatible with **all D&D Bey
 ## How to Load in Chrome (Unpacked)
 1. Clone or use `C:\Users\Jake\REROLL-Beyond20`.
 2. Open Chrome → `chrome://extensions` → enable **Developer mode**.
-3. Click **Load unpacked** → `C:\Users\Jake\REROLL-Beyond20` *(or click **Reload** to update to `0.8.0-beta`)*.
+3. Click **Load unpacked** → `C:\Users\Jake\REROLL-Beyond20` *(or click **Reload** to update to `0.8.1-beta`)*.
 4. Reload any open **Foundry VTT** (`/game`), **Roll20** (`app.roll20.net/editor`), and **D&D Beyond** (`dndbeyond.com/characters/*`) tabs.
 
 ## Running Automated Verification Tests

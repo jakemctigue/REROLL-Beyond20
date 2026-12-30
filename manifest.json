@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "REROLL for beyond20",
-  "version": "0.8.0",
-  "version_name": "0.8.0-beta",
+  "version": "0.8.1",
+  "version_name": "0.8.1-beta",
   "description": "Universal 2024/2025 D&D Beyond & Beyond20 dice roller for Roll20 and Foundry VTT — compatible with all classes, subclasses, and live Beyond20 roll interception.",
   "permissions": [
     "storage",
@@ -72,7 +72,7 @@
     },
     {
       "matches": [
-        "*://*.dndbeyond.com/characters/*"
+        "*://*.dndbeyond.com/*characters/*"
       ],
       "js": [
         "src/ddb-content.js"
@@ -87,6 +87,7 @@
         "src/panel.js",
         "src/dice-engine.mjs",
         "src/rules-2025.mjs",
+        "src/ddb-sync.mjs",
         "src/fvtt-page.js",
         "icons/icon16.png",
         "icons/icon48.png",

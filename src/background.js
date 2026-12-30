@@ -1,8 +1,16 @@
 /**
- * REROLL for beyond20 — Manifest V3 Background Service Worker (v0.8.0-beta)
+ * REROLL for beyond20 — Manifest V3 Background Service Worker (v0.8.1-beta)
  * Bridges Extension Popup, Side Panel, and D&D Beyond drawer to open
- * Foundry VTT and Roll20 tabs (prioritizing tabs in the same browser window).
+ * Foundry VTT and Roll20 tabs (prioritizing tabs in the same browser window),
+ * and syncs D&D Beyond character tabs across all URL formats even when
+ * background-throttled, discarded, or open prior to extension reload.
  */
+
+import {
+  extractDdbCharacterId,
+  fetchDdbCharacterApi,
+  mergeApiAndDom,
+} from "./ddb-sync.mjs";
 
 function sortTabsByPriority(tabs, preferredWindowId = null) {
   return [...tabs].sort((a, b) => {
@@ -322,32 +330,165 @@ async function handleSendToVtt(
   );
 }
 
-async function handleSyncFromDdb(preferredWindowId) {
-  const tabs = await chrome.tabs.query({
-    url: "*://*.dndbeyond.com/characters/*",
-  });
-  if (!tabs || tabs.length === 0) {
-    return { ok: false, reason: "NO_DDB_TAB" };
+async function findDdbCharacterTabs(preferredWindowId) {
+  let allTabs = [];
+  try {
+    allTabs = await chrome.tabs.query({});
+  } catch {
+    return [];
   }
-  const ordered = sortTabsByPriority(tabs, preferredWindowId);
-  for (const tab of ordered) {
-    if (typeof tab.id !== "number") continue;
-    try {
-      const res = await chrome.tabs.sendMessage(tab.id, {
-        type: "SCRAPE_DDB_SHEET",
+
+  const matched = [];
+  for (const tab of allTabs) {
+    if (!tab || typeof tab.id !== "number") continue;
+    const rawUrl = tab.url || tab.pendingUrl || "";
+    const characterId = extractDdbCharacterId(rawUrl);
+    if (!characterId) continue;
+    matched.push({
+      tab,
+      characterId,
+      isBuilder: /\/builder(?:[/?#]|$)/i.test(rawUrl),
+    });
+  }
+
+  return matched.sort((a, b) => {
+    if (a.isBuilder !== b.isBuilder) return a.isBuilder ? 1 : -1;
+    if (preferredWindowId !== null) {
+      const aSame = a.tab.windowId === preferredWindowId;
+      const bSame = b.tab.windowId === preferredWindowId;
+      if (aSame !== bSame) return aSame ? -1 : 1;
+    }
+    if (a.tab.active !== b.tab.active) return a.tab.active ? -1 : 1;
+    return (b.tab.lastAccessed || 0) - (a.tab.lastAccessed || 0);
+  });
+}
+
+function withTimeout(promise, ms, fallback = null) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(fallback);
+      }
+    }, ms);
+    Promise.resolve(promise)
+      .then((val) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(val);
+        }
+      })
+      .catch(() => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(fallback);
+        }
       });
-      if (res && res.ok) {
-        return {
-          ...res,
-          tabTitle: tab.title || "D&D Beyond",
-          tabUrl: tab.url || "",
-        };
+  });
+}
+
+async function scrapeDdbTabDom(tab) {
+  if (!tab || typeof tab.id !== "number" || tab.discarded) {
+    return null;
+  }
+
+  const sendDomScrape = () =>
+    withTimeout(
+      chrome.tabs.sendMessage(tab.id, { type: "SCRAPE_DDB_DOM" }),
+      3500,
+      null
+    );
+
+  try {
+    const res = await sendDomScrape();
+    if (res && res.ok && res.domData) {
+      return res.domData;
+    }
+  } catch {
+    // Fall through to dynamic script re-injection below
+  }
+
+  // Auto-attach ddb-content.js when tab was open before extension reload or matched newly
+  if (chrome.scripting?.executeScript) {
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        files: ["src/ddb-content.js"],
+      });
+      await sleep(120);
+      const retry = await sendDomScrape();
+      if (retry && retry.ok && retry.domData) {
+        return retry.domData;
       }
     } catch {
-      // Continue trying remaining D&D Beyond tabs
+      // Ignore injection failure; background API fetch will still sync the sheet
     }
   }
-  return { ok: false, reason: "DDB_TAB_UNREACHABLE" };
+
+  return null;
+}
+
+async function handlePeekDdbTab(preferredWindowId) {
+  const candidates = await findDdbCharacterTabs(preferredWindowId);
+  if (candidates.length === 0) {
+    return { ok: true, hasTab: false, characterId: null, tabTitle: "" };
+  }
+  const top = candidates[0];
+  return {
+    ok: true,
+    hasTab: true,
+    characterId: top.characterId,
+    tabId: top.tab.id,
+    tabTitle: top.tab.title || "D&D Beyond",
+    tabUrl: top.tab.url || top.tab.pendingUrl || "",
+  };
+}
+
+async function handleSyncFromDdb(preferredWindowId) {
+  const candidates = await findDdbCharacterTabs(preferredWindowId);
+  if (candidates.length === 0) {
+    return { ok: false, reason: "NO_DDB_TAB" };
+  }
+
+  for (const { tab, characterId } of candidates) {
+    const [apiData, domData] = await Promise.all([
+      fetchDdbCharacterApi(characterId).catch(() => null),
+      scrapeDdbTabDom(tab).catch(() => null),
+    ]);
+
+    const rawSheet = mergeApiAndDom(apiData, domData);
+    const hasCharacterData = Boolean(
+      rawSheet.characterName ||
+        (rawSheet.abilities && rawSheet.abilities.length > 0) ||
+        (rawSheet.spells && rawSheet.spells.length > 0) ||
+        (rawSheet.weapons && rawSheet.weapons.length > 0)
+    );
+    if (!hasCharacterData) continue;
+
+    const castAbbr = rawSheet.spellcastingAbility || "INT";
+    const castObj = (rawSheet.abilities || []).find((a) => a.abbr === castAbbr);
+    const intObj = (rawSheet.abilities || []).find((a) => a.abbr === "INT");
+
+    return {
+      ok: true,
+      characterId,
+      found: {
+        characterName: rawSheet.characterName,
+        level: rawSheet.level,
+        spellAbility: castAbbr,
+        spellScore: castObj?.score ?? intObj?.score ?? null,
+        intScore: intObj?.score ?? null,
+      },
+      rawSheet,
+      tabTitle: tab.title || "D&D Beyond",
+      tabUrl: tab.url || tab.pendingUrl || "",
+    };
+  }
+
+  return { ok: false, reason: "DDB_PRIVATE_OR_LOADING" };
 }
 
 chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
@@ -381,6 +522,14 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
       .then((winId) => handleCheckVttStatus(winId))
       .then((res) => sendResponse(res))
       .catch(() => sendResponse({ ok: true, connected: false, count: 0 }));
+    return true;
+  }
+
+  if (req.type === "PEEK_DDB_TAB") {
+    resolvePreferredWindowId(sender)
+      .then((winId) => handlePeekDdbTab(winId))
+      .then((res) => sendResponse(res))
+      .catch(() => sendResponse({ ok: true, hasTab: false, characterId: null }));
     return true;
   }
 

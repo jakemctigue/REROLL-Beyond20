@@ -33,6 +33,12 @@ import {
 } from "../src/dice-engine.mjs";
 import { postPayloadToFoundry } from "../src/fvtt-page.js";
 import {
+  extractDdbCharacterId,
+  fetchDdbCharacterApi,
+  mergeApiAndDom,
+  parseDdbCharacterApiData,
+} from "../src/ddb-sync.mjs";
+import {
   GRIM_HOLLOW_2024_WEAPONS,
   PHB_2024_WEAPONS,
   SKILLS_2025,
@@ -94,26 +100,38 @@ function assertCleanMacro(macro, ctx) {
   }
 }
 
-// 1. Manifest V3 v0.8.0-beta (REROLL for beyond20) & PNG Icons validation
+// 1. Manifest V3 v0.8.1-beta (REROLL for beyond20) & PNG Icons validation
 {
   const manifestPath = path.join(rootDir, "manifest.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   assert.equal(manifest.manifest_version, 3, "manifest_version must be 3");
   assert.equal(manifest.name, "REROLL for beyond20", "manifest.name must be REROLL for beyond20");
-  assert.equal(manifest.version, "0.8.0", "manifest.version must be 0.8.0");
-  assert.equal(manifest.version_name, "0.8.0-beta", "manifest.version_name must be 0.8.0-beta");
+  assert.equal(manifest.version, "0.8.1", "manifest.version must be 0.8.1");
+  assert.equal(manifest.version_name, "0.8.1-beta", "manifest.version_name must be 0.8.1-beta");
   assert.match(manifest.version, /^\d+(\.\d+){0,3}$/, "MV3 version must be numeric dot-separated");
   assert.ok(
     (manifest.permissions || []).includes("scripting"),
-    "manifest.json permissions must include scripting for Foundry VTT tab auto-attach"
+    "manifest.json permissions must include scripting for Foundry VTT & DDB tab auto-attach"
   );
   assert.ok(
     (manifest.content_scripts || []).some((cs) => (cs.js || []).includes("src/fvtt-content.js")),
     "manifest.json content_scripts must include src/fvtt-content.js"
   );
   assert.ok(
+    (manifest.content_scripts || []).some(
+      (cs) =>
+        (cs.js || []).includes("src/ddb-content.js") &&
+        (cs.matches || []).includes("*://*.dndbeyond.com/*characters/*")
+    ),
+    "manifest.json content_scripts must match *://*.dndbeyond.com/*characters/* for profile & campaign character URLs"
+  );
+  assert.ok(
     (manifest.web_accessible_resources?.[0]?.resources || []).includes("src/rules-2025.mjs"),
     "manifest.json web_accessible_resources must include src/rules-2025.mjs"
+  );
+  assert.ok(
+    (manifest.web_accessible_resources?.[0]?.resources || []).includes("src/ddb-sync.mjs"),
+    "manifest.json web_accessible_resources must include src/ddb-sync.mjs"
   );
   assert.ok(
     (manifest.web_accessible_resources?.[0]?.resources || []).includes("src/fvtt-page.js"),
@@ -146,7 +164,7 @@ function assertCleanMacro(macro, ctx) {
       assert.equal(buf[3], 0x47, `${rel} invalid PNG byte 3`);
     }
   }
-  console.log("[PASS] Manifest V3 v0.8.0-beta (REROLL for beyond20) structure, Foundry VTT scripts, web_accessible_resources, and PNG icons verified.");
+  console.log("[PASS] Manifest V3 v0.8.1-beta (REROLL for beyond20) structure, D&D Beyond & Foundry VTT scripts, web_accessible_resources, and PNG icons verified.");
 }
 
 // 2. Monte Carlo verification: Best-of-2 d20, Uncapped Best-of-3 Damage, 100% Chromatic Orb Doubles
@@ -1899,6 +1917,165 @@ function assertCleanMacro(macro, ctx) {
   assert.equal(msgV11.chatData.rolls.length, 4, "Chromatic Orb crit2 must attach 2 attack + 2 damage rolls");
 
   console.log("[PASS] Foundry VTT compatibility & exact Beyond20 parity verified (Roll.fromData, .beyond20-message HTML, live Beyond20 interception, V14 & V11 ChatMessage, & Combat Tracker).");
+}
+
+// 12. D&D Beyond Multi-URL Matching, Background/Discarded Tab API Sync & Public Fallback
+{
+  // 12a. extractDdbCharacterId covers standard, profile, campaign, builder, and query URLs, rejecting list & non-DDB URLs
+  assert.equal(extractDdbCharacterId("https://www.dndbeyond.com/characters/12345678"), "12345678");
+  assert.equal(extractDdbCharacterId("https://www.dndbeyond.com/characters/12345678/"), "12345678");
+  assert.equal(extractDdbCharacterId("https://www.dndbeyond.com/profile/jake/characters/98765432"), "98765432");
+  assert.equal(extractDdbCharacterId("https://www.dndbeyond.com/campaigns/55555/characters/11223344?foo=1"), "11223344");
+  assert.equal(extractDdbCharacterId("https://www.dndbeyond.com/characters/44332211/builder/class/manage"), "44332211");
+  assert.equal(extractDdbCharacterId("https://dndbeyond.com/characters/777777#spells"), "777777");
+  assert.equal(extractDdbCharacterId("https://www.dndbeyond.com/characters"), null);
+  assert.equal(extractDdbCharacterId("https://www.dndbeyond.com/profile/jake/characters"), null);
+  assert.equal(extractDdbCharacterId("https://app.roll20.net/editor/characters/123456"), null);
+
+  // 12b. API-only sync (domData = null, e.g. Chrome Memory-Saver discarded background DDB tab)
+  const sampleApiPayload = {
+    id: 98765432,
+    name: "Sassette",
+    decorations: { avatarUrl: "https://media.dndbeyond.com/avatars/sassette.png" },
+    race: { fullName: "High Elf", weightSpeeds: { normal: { walk: 30 } }, racialTraits: [] },
+    baseHitPoints: 34,
+    bonusHitPoints: 0,
+    removedHitPoints: 5,
+    temporaryHitPoints: 4,
+    classes: [
+      {
+        id: 101,
+        level: 6,
+        definition: { name: "Wizard", spellCastingAbilityId: 4 },
+        subclassDefinition: { name: "Bladesinger" },
+        classFeatures: [
+          { definition: { name: "Bladesong", requiredLevel: 2, snippet: "Invoke Bladesong." } },
+        ],
+      },
+    ],
+    stats: [
+      { id: 1, value: 8 },
+      { id: 2, value: 16 },
+      { id: 3, value: 14 },
+      { id: 4, value: 18 },
+      { id: 5, value: 12 },
+      { id: 6, value: 10 },
+    ],
+    bonusStats: [],
+    overrideStats: [],
+    modifiers: {
+      class: [
+        { type: "proficiency", subType: "intelligence-saving-throws" },
+        { type: "proficiency", subType: "wisdom-saving-throws" },
+        { type: "proficiency", subType: "arcana" },
+        { type: "expertise", subType: "arcana" },
+        { type: "proficiency", subType: "perception" },
+      ],
+      feat: [
+        { type: "bonus", subType: "hit-points-per-level", value: 2 },
+        { type: "bonus", subType: "initiative", value: 3 },
+      ],
+    },
+    characterValues: [{ typeId: 8, valueId: 501, value: "Moonblade Rapier" }],
+    inventory: [
+      {
+        id: 501,
+        equipped: true,
+        isAttuned: true,
+        definition: {
+          id: 901,
+          name: "Rapier, +1",
+          filterType: "Weapon",
+          attackType: 1,
+          damage: { diceString: "1d8" },
+          damageType: "Piercing",
+          properties: [{ name: "Finesse" }],
+          grantedModifiers: [{ type: "bonus", subType: "magic", fixedValue: 1 }],
+        },
+      },
+    ],
+    classSpells: [
+      {
+        characterClassId: 101,
+        spells: [
+          {
+            prepared: true,
+            definition: {
+              name: "Chromatic Orb",
+              level: 1,
+              school: "Evocation",
+              requiresAttackRoll: true,
+              range: { origin: "Ranged", rangeValue: 90 },
+              modifiers: [{ type: "damage", friendlySubtypeName: "Thunder", die: { diceString: "3d8" } }],
+            },
+          },
+        ],
+      },
+    ],
+    feats: [],
+  };
+
+  const parsedApi = parseDdbCharacterApiData(sampleApiPayload, "98765432");
+  assert.equal(parsedApi.characterName, "Sassette");
+  assert.equal(parsedApi.avatarUrl, "https://media.dndbeyond.com/avatars/sassette.png");
+  assert.equal(parsedApi.level, 6);
+  assert.equal(parsedApi.pb, 3);
+  // HP: base 34 + (CON +2 + Tough +2) * 6 = 58 max, 58 - 5 = 53 current, 4 temp
+  assert.deepEqual(parsedApi.hp, { current: 53, max: 58, temp: 4 });
+  assert.equal(parsedApi.initiativeBonus, 6); // DEX +3 + Alert/bonus +3
+  const intSave = parsedApi.saves.find((s) => s.abbr === "INT");
+  assert.equal(intSave.proficient, true);
+  assert.equal(intSave.bonus, 7); // INT +4 + PB +3
+  const arcana = parsedApi.skills.find((s) => s.name === "Arcana");
+  assert.equal(arcana.expertise, true);
+  assert.equal(arcana.bonus, 10); // INT +4 + 2*PB (+6)
+  const perception = parsedApi.skills.find((s) => s.name === "Perception");
+  assert.equal(perception.proficient, true);
+  assert.equal(perception.bonus, 4); // WIS +1 + PB +3
+  assert.equal(parsedApi.weapons[0].name, "Moonblade Rapier");
+  assert.equal(parsedApi.weapons[0].toHit, 7); // DEX +3 + PB +3 + Magic +1
+
+  // Merge with null DOM (simulating discarded background tab) and normalize
+  const mergedApiOnly = mergeApiAndDom(parsedApi, null);
+  const normApiOnly = normalizeSyncedSheet(mergedApiOnly);
+  assert.equal(normApiOnly.characterName, "Sassette");
+  assert.equal(normApiOnly.hp.max, 58);
+  assert.equal(normApiOnly.skills.find((s) => s.name === "Arcana").bonus, 10);
+  assert.equal(normApiOnly.saves.find((s) => s.abbr === "INT").bonus, 7);
+  assert.equal(normApiOnly.weapons.find((w) => w.name === "Moonblade Rapier").toHit, 7);
+
+  // 12c. fetchDdbCharacterApi bearer-token path & automatic public fallback when cobalt-token fails
+  const callsBearer = [];
+  const resBearer = await fetchDdbCharacterApi("98765432", {
+    fetchImpl: async (url, opts) => {
+      callsBearer.push({ url, opts });
+      if (url.includes("cobalt-token")) {
+        return { ok: true, json: async () => ({ token: "tok_abc" }) };
+      }
+      assert.equal(opts.headers.Authorization, "Bearer tok_abc");
+      return { ok: true, json: async () => ({ data: sampleApiPayload }) };
+    },
+  });
+  assert.equal(resBearer.characterName, "Sassette");
+  assert.equal(callsBearer.length, 2);
+
+  let publicCalls = 0;
+  const resPublicFallback = await fetchDdbCharacterApi("98765432", {
+    fetchImpl: async (url, opts) => {
+      if (url.includes("cobalt-token")) {
+        return { ok: true, json: async () => ({ token: "expired_tok" }) };
+      }
+      if (opts.headers?.Authorization) {
+        return { ok: false, status: 401 };
+      }
+      publicCalls++;
+      return { ok: true, json: async () => ({ data: sampleApiPayload }) };
+    },
+  });
+  assert.equal(publicCalls, 1, "Must automatically retry public GET when bearer token returns 401");
+  assert.equal(resPublicFallback.characterName, "Sassette");
+
+  console.log("[PASS] D&D Beyond multi-URL detection, API-only background/discarded tab sync, and bearer-to-public fallback verified.");
 }
 
 console.log("ALL TESTS PASSED");

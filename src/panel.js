@@ -1643,60 +1643,91 @@ function bindEvents() {
   });
 
   el.btnSyncDdb.addEventListener("click", async () => {
-    el.syncFeedback.textContent = "Syncing full D&D Beyond character sheet...";
-    const res = await sendRuntimeMessage({ type: "SYNC_FROM_DDB" });
-    if (!res || !res.ok || !res.rawSheet) {
-      el.syncFeedback.textContent =
-        "No open D&D Beyond character tab found (open your sheet & reload it once).";
-      return;
-    }
-
-    const normalized = normalizeSyncedSheet(res.rawSheet, {
-      characterName: state.characterName,
-      level: state.level,
-      spellAbility: state.spellAbility,
-      spellScore: state.intScore,
-      intScore: state.intScore,
-      focusBonus: state.focusBonus,
-      damageBonus: state.damageBonus,
-    });
-
-    const caps = normalized.capabilities || {};
-    state.syncedSheet = normalized;
-    state.characterName = normalized.characterName;
-    state.level = normalized.level;
-    state.spellAbility = normalized.spellcastingAbility || "INT";
-    state.intScore = normalized.spellScore ?? normalized.intScore;
-    state.critThreshold = caps.critThreshold ?? 20;
-    if (!caps.hasBladesong) state.bladesongActive = false;
-    if (!caps.hasPactBlade) state.pactBladeActive = false;
-    if (!caps.hasArtificerIntWeapon) state.artificerIntActive = false;
-    if (!caps.rageDamage) state.rageActive = false;
-    if (!caps.sneakAttackDice) state.sneakAttackActive = false;
-    if (!caps.hasHuntersMark) state.huntersMarkActive = false;
-    if (!caps.hasHex) state.hexActive = false;
-    if (!caps.hasInnateSorcery) state.innateSorceryActive = false;
-    if (normalized.spells.length === 0 && state.activeTab === "spells") {
-      state.activeTab = "attacks";
-    }
-    saveState();
-    renderStateToInputs();
-
-    const ddbOnlySpells = normalized.spells.filter(
-      (s) => s.rulesEdition === "ddb_extension"
-    ).length;
-    const upgradedCount = normalized.spells.filter(
-      (s) => s.upgradedFromLegacy
-    ).length;
-    const extras = [];
-    if (upgradedCount > 0) extras.push(`${upgradedCount} upgraded → 2025`);
-    if (ddbOnlySpells > 0) extras.push(`${ddbOnlySpells} DDB non-2025 kept`);
-    el.syncFeedback.textContent = `Synced ${normalized.characterName} (Lvl ${normalized.level}): ${
-      normalized.spells.length
-    } spells, ${normalized.weapons.length} attacks, ${normalized.skills.length} skills${
-      extras.length > 0 ? ` (${extras.join(", ")})` : ""
-    }.`;
+    await runSyncFromDdb({ auto: false });
   });
+}
+
+function applySyncedSheetResponse(res, { auto = false } = {}) {
+  const normalized = normalizeSyncedSheet(res.rawSheet, {
+    characterName: state.characterName,
+    level: state.level,
+    spellAbility: state.spellAbility,
+    spellScore: state.intScore,
+    intScore: state.intScore,
+    focusBonus: state.focusBonus,
+    damageBonus: state.damageBonus,
+  });
+
+  const caps = normalized.capabilities || {};
+  state.syncedSheet = normalized;
+  state.characterName = normalized.characterName;
+  state.level = normalized.level;
+  state.spellAbility = normalized.spellcastingAbility || "INT";
+  state.intScore = normalized.spellScore ?? normalized.intScore;
+  state.critThreshold = caps.critThreshold ?? 20;
+  if (!caps.hasBladesong) state.bladesongActive = false;
+  if (!caps.hasPactBlade) state.pactBladeActive = false;
+  if (!caps.hasArtificerIntWeapon) state.artificerIntActive = false;
+  if (!caps.rageDamage) state.rageActive = false;
+  if (!caps.sneakAttackDice) state.sneakAttackActive = false;
+  if (!caps.hasHuntersMark) state.huntersMarkActive = false;
+  if (!caps.hasHex) state.hexActive = false;
+  if (!caps.hasInnateSorcery) state.innateSorceryActive = false;
+  if (normalized.spells.length === 0 && state.activeTab === "spells") {
+    state.activeTab = "attacks";
+  }
+  saveState();
+  renderStateToInputs();
+
+  const ddbOnlySpells = normalized.spells.filter(
+    (s) => s.rulesEdition === "ddb_extension"
+  ).length;
+  const upgradedCount = normalized.spells.filter((s) => s.upgradedFromLegacy).length;
+  const extras = [];
+  if (upgradedCount > 0) extras.push(`${upgradedCount} upgraded → 2025`);
+  if (ddbOnlySpells > 0) extras.push(`${ddbOnlySpells} DDB non-2025 kept`);
+  const prefix = auto ? "Auto-synced" : "Synced";
+  el.syncFeedback.textContent = `${prefix} ${normalized.characterName} (Lvl ${normalized.level}): ${
+    normalized.spells.length
+  } spells, ${normalized.weapons.length} attacks, ${normalized.skills.length} skills${
+    extras.length > 0 ? ` (${extras.join(", ")})` : ""
+  }.`;
+}
+
+async function runSyncFromDdb({ auto = false } = {}) {
+  if (!auto) {
+    el.syncFeedback.textContent = "Syncing full D&D Beyond character sheet...";
+  }
+  const res = await sendRuntimeMessage({ type: "SYNC_FROM_DDB" });
+  if (!res || !res.ok || !res.rawSheet) {
+    if (!auto) {
+      if (res?.reason === "NO_DDB_TAB") {
+        el.syncFeedback.textContent =
+          "No open D&D Beyond character sheet tab found — open your character sheet on dndbeyond.com.";
+      } else if (res?.reason === "DDB_PRIVATE_OR_LOADING") {
+        el.syncFeedback.textContent =
+          "Found D&D Beyond tab, but sheet is private or still loading — check that you are signed into D&D Beyond.";
+      } else {
+        const extra = res?.detail ? ` (${res.detail})` : "";
+        el.syncFeedback.textContent = `Could not sync D&D Beyond tab${extra} — refresh your sheet tab once and retry.`;
+      }
+    }
+    return false;
+  }
+
+  applySyncedSheetResponse(res, { auto });
+  return true;
+}
+
+async function autoSyncFromDdbIfNeeded() {
+  const peek = await sendRuntimeMessage({ type: "PEEK_DDB_TAB" });
+  if (!peek || !peek.ok || !peek.hasTab || !peek.characterId) return;
+  const currentId = state.syncedSheet?.synced
+    ? String(state.syncedSheet.characterId || "")
+    : "";
+  if (!state.syncedSheet?.synced || currentId !== String(peek.characterId)) {
+    await runSyncFromDdb({ auto: true });
+  }
 }
 
 async function init() {
@@ -1711,6 +1742,7 @@ async function init() {
   }
 
   refreshRoll20Status();
+  autoSyncFromDdbIfNeeded();
 }
 
 init();
