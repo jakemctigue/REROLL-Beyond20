@@ -1,9 +1,8 @@
 /**
- * REROLL for beyond20 — Manifest V3 Background Service Worker (v0.8.1-beta)
+ * REROLL for beyond20 — Manifest V3 Background Service Worker (v0.8.2-beta)
  * Bridges Extension Popup, Side Panel, and D&D Beyond drawer to open
- * Foundry VTT and Roll20 tabs (prioritizing tabs in the same browser window),
- * and syncs D&D Beyond character tabs across all URL formats even when
- * background-throttled, discarded, or open prior to extension reload.
+ * Roll20 and Foundry VTT tabs, auto-reattaches open tabs on reload/startup,
+ * and syncs D&D Beyond character tabs across all URL formats.
  */
 
 import {
@@ -37,12 +36,23 @@ async function resolvePreferredWindowId(sender) {
   return null;
 }
 
+function isRoll20Tab(tab) {
+  if (!tab || typeof tab.id !== "number") return false;
+  const url = String(tab.url || tab.pendingUrl || "");
+  const title = String(tab.title || "");
+  if (!/^https?:\/\//i.test(url)) return false;
+  if (/roll20\.net\/editor/i.test(url)) return true;
+  if (/1199271093882589195\.discordsays\.com/i.test(url)) return true;
+  if (/\|\s*Roll20\s*$/i.test(title)) return true;
+  return false;
+}
+
 function isPotentialFoundryTab(tab) {
   if (!tab || typeof tab.id !== "number") return false;
   const url = String(tab.url || "");
   const title = String(tab.title || "");
   if (!/^https?:\/\//i.test(url)) return false;
-  if (/dndbeyond\.com/i.test(url) || /app\.roll20\.net/i.test(url)) return false;
+  if (/dndbeyond\.com/i.test(url) || /roll20\.net/i.test(url)) return false;
   if (/foundry virtual tabletop/i.test(title)) return true;
   if (/(?:forge-vtt\.com|moltenhosting\.com|sqyre\.app|foundryserver\.com)/i.test(url)) {
     return true;
@@ -96,57 +106,86 @@ async function discoverFoundryTabs(preferredWindowId) {
   try {
     allTabs = await chrome.tabs.query({});
   } catch {
-    return { connected: [], needsReload: [] };
+    return { connected: [], notLoggedIn: [], needsReload: [] };
   }
   const candidates = sortTabsByPriority(
     allTabs.filter(isPotentialFoundryTab),
     preferredWindowId
   );
   const connected = [];
+  const notLoggedIn = [];
   const needsReload = [];
   for (const tab of candidates) {
     const ping = await pingFoundryTab(tab, { allowDynamicInject: true });
     if (ping.connected) {
-      connected.push({
+      const entry = {
         vtt: "fvtt",
         tab,
         worldReady: Boolean(ping.res?.worldReady),
         worldTitle: ping.res?.worldTitle || tab.title || "Foundry VTT",
-      });
+      };
+      if (entry.worldReady) connected.push(entry);
+      else notLoggedIn.push(entry);
     } else if (isStrongFoundryTab(tab)) {
       needsReload.push(tab);
     }
   }
-  return { connected, needsReload };
+  return { connected, notLoggedIn, needsReload };
+}
+
+async function pingRoll20Tab(tab, { allowDynamicInject = true } = {}) {
+  try {
+    const res = await chrome.tabs.sendMessage(tab.id, { type: "PING_ROLL20_CHAT" });
+    if (res && res.ok) {
+      return { connected: true, res };
+    }
+  } catch {
+    // Tab may be open from before extension install/reload — auto-attach across all frames
+    if (allowDynamicInject && chrome.scripting?.executeScript) {
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId: tab.id, allFrames: true },
+          files: ["src/roll20-content.js"],
+        });
+        await sleep(180);
+        const retry = await chrome.tabs.sendMessage(tab.id, { type: "PING_ROLL20_CHAT" });
+        if (retry && retry.ok) {
+          return { connected: true, res: retry };
+        }
+      } catch {
+        // Ignore injection errors on restricted pages
+      }
+    }
+  }
+  return { connected: false, res: null };
 }
 
 async function discoverRoll20Tabs(preferredWindowId) {
-  let tabs = [];
+  let allTabs = [];
   try {
-    tabs = await chrome.tabs.query({ url: "*://app.roll20.net/editor*" });
+    allTabs = await chrome.tabs.query({});
   } catch {
     return { connected: [], needsReload: [] };
   }
-  const ordered = sortTabsByPriority(tabs, preferredWindowId);
+  const ordered = sortTabsByPriority(
+    allTabs.filter(isRoll20Tab),
+    preferredWindowId
+  );
   const connected = [];
   const needsReload = [];
   for (const tab of ordered) {
     if (typeof tab.id !== "number") continue;
-    try {
-      const res = await chrome.tabs.sendMessage(tab.id, { type: "PING_ROLL20_CHAT" });
-      if (res && res.ok) {
-        connected.push({
-          vtt: "roll20",
-          tab,
-          worldReady: true,
-          worldTitle: tab.title || "Roll20",
-        });
-        continue;
-      }
-    } catch {
-      // Tab may need a reload after extension install
+    const ping = await pingRoll20Tab(tab, { allowDynamicInject: true });
+    if (ping.connected) {
+      connected.push({
+        vtt: "roll20",
+        tab,
+        worldReady: true,
+        worldTitle: tab.title || "Roll20",
+      });
+    } else {
+      needsReload.push(tab);
     }
-    needsReload.push(tab);
   }
   return { connected, needsReload };
 }
@@ -264,70 +303,113 @@ async function handleSendToVtt(
   const target = vttTarget === "fvtt" || vttTarget === "roll20" ? vttTarget : "auto";
   const [fvtt, r20] = await Promise.all([
     target === "roll20"
-      ? Promise.resolve({ connected: [], needsReload: [] })
+      ? Promise.resolve({ connected: [], notLoggedIn: [], needsReload: [] })
       : discoverFoundryTabs(preferredWindowId),
     target === "fvtt"
       ? Promise.resolve({ connected: [], needsReload: [] })
       : discoverRoll20Tabs(preferredWindowId),
   ]);
 
-  let candidates = [];
-  if (target === "fvtt") {
-    candidates = fvtt.connected;
-  } else if (target === "roll20") {
-    candidates = r20.connected;
-  } else {
-    const byTabId = new Map();
-    for (const entry of [...fvtt.connected, ...r20.connected]) {
-      byTabId.set(entry.tab.id, entry);
+  const tryDeliverList = async (list) => {
+    let lastFail = null;
+    for (const entry of list) {
+      try {
+        const res = await deliverToCandidate(entry, {
+          message,
+          foundryPayload,
+          characterName,
+        });
+        if (res && res.ok) return res;
+        lastFail = res;
+      } catch (err) {
+        lastFail = {
+          ok: false,
+          vtt: entry.vtt,
+          reason: "TAB_UNREACHABLE",
+          detail: err?.message || String(err),
+        };
+      }
     }
-    const orderedTabs = sortTabsByPriority(
-      Array.from(byTabId.values()).map((e) => e.tab),
-      preferredWindowId
-    );
-    candidates = orderedTabs.map((t) => byTabId.get(t.id)).filter(Boolean);
-  }
+    return lastFail;
+  };
 
-  if (candidates.length === 0) {
-    if (fvtt.needsReload.length > 0 && target !== "roll20") {
+  if (target === "fvtt") {
+    if (fvtt.connected.length > 0) {
+      const res = await tryDeliverList(fvtt.connected);
+      if (res && res.ok) return res;
+      return res || { ok: false, vtt: "fvtt", reason: "TAB_UNREACHABLE" };
+    }
+    if (fvtt.notLoggedIn.length > 0) {
+      return { ok: false, vtt: "fvtt", reason: "FVTT_NOT_LOGGED_IN" };
+    }
+    if (fvtt.needsReload.length > 0) {
       return { ok: false, vtt: "fvtt", reason: "TAB_UNREACHABLE" };
     }
-    if (r20.needsReload.length > 0 && target !== "fvtt") {
+    return { ok: false, vtt: "fvtt", reason: "NO_FVTT_TAB" };
+  }
+
+  if (target === "roll20") {
+    if (r20.connected.length > 0) {
+      const res = await tryDeliverList(r20.connected);
+      if (res && res.ok) return res;
+      return res || { ok: false, vtt: "roll20", reason: "TAB_UNREACHABLE" };
+    }
+    if (r20.needsReload.length > 0) {
       return { ok: false, vtt: "roll20", reason: "TAB_UNREACHABLE" };
     }
+    return { ok: false, vtt: "roll20", reason: "NO_ROLL20_TAB" };
+  }
+
+  // Auto mode: if the user is actively viewing Roll20 or a ready Foundry world in this window,
+  // deliver to that active VTT; otherwise (e.g. rolling from D&D Beyond or Side Panel),
+  // broadcast to both connected Roll20 and ready Foundry VTT just like Beyond20 so neither starves.
+  const activeR20 = r20.connected.find(
+    (e) => e.tab.active && (preferredWindowId === null || e.tab.windowId === preferredWindowId)
+  );
+  const activeFvtt = fvtt.connected.find(
+    (e) => e.tab.active && (preferredWindowId === null || e.tab.windowId === preferredWindowId)
+  );
+
+  if (activeR20) {
+    const res = await tryDeliverList([activeR20, ...r20.connected.filter((e) => e !== activeR20)]);
+    if (res && res.ok) return res;
+  }
+  if (activeFvtt) {
+    const res = await tryDeliverList([activeFvtt, ...fvtt.connected.filter((e) => e !== activeFvtt)]);
+    if (res && res.ok) return res;
+  }
+
+  const hasR20 = r20.connected.length > 0;
+  const hasFvtt = fvtt.connected.length > 0;
+  if (!hasR20 && !hasFvtt) {
+    if (r20.needsReload.length > 0) {
+      return { ok: false, vtt: "roll20", reason: "TAB_UNREACHABLE" };
+    }
+    if (fvtt.notLoggedIn.length > 0) {
+      return { ok: false, vtt: "fvtt", reason: "FVTT_NOT_LOGGED_IN" };
+    }
+    if (fvtt.needsReload.length > 0) {
+      return { ok: false, vtt: "fvtt", reason: "TAB_UNREACHABLE" };
+    }
+    return { ok: false, vtt: null, reason: "NO_VTT_TAB" };
+  }
+
+  const [r20Res, fvttRes] = await Promise.all([
+    hasR20 ? tryDeliverList(r20.connected) : Promise.resolve(null),
+    hasFvtt ? tryDeliverList(fvtt.connected) : Promise.resolve(null),
+  ]);
+
+  if (r20Res?.ok && fvttRes?.ok) {
     return {
-      ok: false,
-      vtt: target === "auto" ? null : target,
-      reason: target === "fvtt" ? "NO_FVTT_TAB" : "NO_VTT_TAB",
+      ok: true,
+      vtt: "both",
+      tabId: r20Res.tabId,
+      tabTitle: `${r20Res.tabTitle} + ${fvttRes.tabTitle}`,
     };
   }
-
-  let lastFail = null;
-  for (const entry of candidates) {
-    try {
-      const res = await deliverToCandidate(entry, {
-        message,
-        foundryPayload,
-        characterName,
-      });
-      if (res && res.ok) return res;
-      lastFail = res;
-    } catch (err) {
-      lastFail = {
-        ok: false,
-        vtt: entry.vtt,
-        reason: "TAB_UNREACHABLE",
-        detail: err?.message || String(err),
-      };
-    }
-  }
-
-  return (
-    lastFail || {
-      ok: false,
-      reason: "TAB_UNREACHABLE",
-    }
-  );
+  if (r20Res?.ok) return r20Res;
+  if (fvttRes?.ok) return fvttRes;
+  return r20Res || fvttRes || { ok: false, reason: "TAB_UNREACHABLE" };
 }
 
 async function findDdbCharacterTabs(preferredWindowId) {
@@ -566,3 +648,35 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
 
   return false;
 });
+
+async function reattachAllOpenTabs() {
+  if (!chrome.tabs?.query || !chrome.scripting?.executeScript) return;
+  let tabs = [];
+  try {
+    tabs = await chrome.tabs.query({});
+  } catch {
+    return;
+  }
+  for (const tab of tabs) {
+    if (!tab || typeof tab.id !== "number" || tab.discarded) continue;
+    const rawUrl = tab.url || tab.pendingUrl || "";
+    if (!/^https?:\/\//i.test(rawUrl)) continue;
+    if (isRoll20Tab(tab)) {
+      pingRoll20Tab(tab, { allowDynamicInject: true }).catch(() => {});
+    } else if (isPotentialFoundryTab(tab)) {
+      pingFoundryTab(tab, { allowDynamicInject: true }).catch(() => {});
+    } else if (extractDdbCharacterId(rawUrl)) {
+      chrome.scripting
+        .executeScript({ target: { tabId: tab.id }, files: ["src/ddb-content.js"] })
+        .catch(() => {});
+    }
+  }
+}
+
+chrome.runtime.onInstalled?.addListener(() => {
+  reattachAllOpenTabs();
+});
+chrome.runtime.onStartup?.addListener(() => {
+  reattachAllOpenTabs();
+});
+reattachAllOpenTabs();

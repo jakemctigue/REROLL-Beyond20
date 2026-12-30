@@ -2375,8 +2375,24 @@ export function transformBeyond20Macro(
     rng = Math.random,
   } = {}
 ) {
+  if (typeof rawMacro !== "string" || !rawMacro.includes("[[")) {
+    return { macro: rawMacro, transformed: false };
+  }
+
   if (
-    typeof rawMacro !== "string" ||
+    !rawMacro.includes("&{template:default}") &&
+    /&\{template:(?:atkdmg|simple|dmg|atk)\}/i.test(rawMacro)
+  ) {
+    return transformBeyond20OglMacro(rawMacro, {
+      mode,
+      critThreshold,
+      sortOrbDice,
+      guidance,
+      rng,
+    });
+  }
+
+  if (
     !rawMacro.includes("&{template:default}") ||
     !/\[\[\s*-?\d+/.test(rawMacro)
   ) {
@@ -4052,5 +4068,433 @@ export function transformBeyond20FvttRequest(
       includeTracker: false,
       initiativeTotal: null,
     },
+  };
+}
+
+
+// ============================================================================
+// Beyond20 Roll20 OGL Template Interceptor (&{template:atkdmg/simple/dmg/atk})
+// ============================================================================
+
+function parseNamedRoll20Template(line) {
+  if (typeof line !== "string") return null;
+  const tplMatch = line.match(/&\{template:(atkdmg|simple|dmg|atk)\}/i);
+  if (!tplMatch) return null;
+  const idx = tplMatch.index;
+  const tplToken = tplMatch[0];
+  const templateName = tplMatch[1].toLowerCase();
+  const prefix = line.slice(0, idx);
+  const fields = [];
+  let pos = idx + tplToken.length;
+  let lastEnd = pos;
+  const len = line.length;
+
+  while (pos < len) {
+    const start = line.indexOf("{{", pos);
+    if (start === -1) break;
+    const eq = line.indexOf("=", start + 2);
+    if (eq === -1) return null;
+    const key = line.slice(start + 2, eq).trim();
+
+    let cur = eq + 1;
+    let sqDepth = 0;
+    let cuDepth = 0;
+    let foundEnd = -1;
+    while (cur < len) {
+      const ch = line[cur];
+      if (ch === "[") sqDepth++;
+      else if (ch === "]" && sqDepth > 0) sqDepth--;
+      else if (ch === "{") cuDepth++;
+      else if (ch === "}") {
+        if (sqDepth === 0 && cuDepth === 0 && line[cur + 1] === "}") {
+          foundEnd = cur;
+          break;
+        }
+        if (cuDepth > 0) cuDepth--;
+      }
+      cur++;
+    }
+    if (foundEnd === -1) return null;
+
+    const value = line.slice(eq + 1, foundEnd).trim();
+    fields.push({ key, value });
+    pos = foundEnd + 2;
+    lastEnd = pos;
+  }
+
+  if (fields.length === 0) return null;
+  const suffix = line.slice(lastEnd);
+  return { prefix, tplToken, templateName, fields, suffix };
+}
+
+function extractOglD20Formula(rawVal) {
+  const str = String(rawVal || "").trim();
+  const parsedBox = parseInlineRollBox(str);
+  if (parsedBox && /^1?d20\b/i.test(parsedBox.formula)) {
+    return { formula: parsedBox.formula, hasTracker: /&\{tracker\}/i.test(str) };
+  }
+  const innerMatch = str.match(/\[\[([\s\S]+?)\]\]/);
+  if (!innerMatch) return null;
+  const inner = innerMatch[1];
+  const hasTracker = /&\{tracker\}/i.test(inner);
+  const cleaned = inner
+    .replace(/&\{tracker\}/gi, "")
+    .replace(/\[[^\]]*\]/g, "")
+    .replace(/cs>?\d+|cf<?\d+|ro<=?\d+/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!/^1?d20\b/i.test(cleaned)) return null;
+  return { formula: cleaned, hasTracker };
+}
+
+function extractOglDamageFormula(rawVal) {
+  const str = String(rawVal || "").trim();
+  const parsedBox = parseInlineRollBox(str);
+  if (parsedBox) return parsedBox.formula;
+  const innerMatch = str.match(/\[\[([\s\S]+?)\]\]/);
+  if (!innerMatch) return null;
+  const cleaned = innerMatch[1]
+    .replace(/\[[^\]]*\]/g, "")
+    .replace(/cs>?\d+|cf<?\d+|ro<=?\d+/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned || null;
+}
+
+function formatOglD20RollBox(dieVal, flatBonus, rolledExtras, { critThreshold = 20, includeTracker = false } = {}) {
+  let formula = "1d20";
+  let parts = `(${dieVal})`;
+  let total = dieVal + flatBonus;
+
+  if (flatBonus > 0) {
+    formula += ` + ${flatBonus}`;
+    parts += ` + ${flatBonus}`;
+  } else if (flatBonus < 0) {
+    formula += ` - ${-flatBonus}`;
+    parts += ` - ${-flatBonus}`;
+  }
+
+  for (const ex of rolledExtras) {
+    const op = ex.sign < 0 ? " - " : " + ";
+    formula += `${op}${ex.count}d${ex.sides}`;
+    parts += `${op}(${ex.dice.join(" + ")})`;
+    total += ex.sign * ex.dice.reduce((s, d) => s + d, 0);
+  }
+
+  let critfail = "";
+  if (dieVal >= critThreshold) {
+    critfail = " + 1d0cs>0cf>1";
+  } else if (dieVal <= 1) {
+    critfail = " + 1d0cs>1cf>0";
+  }
+  const trackerStr = includeTracker ? " &{tracker}" : "";
+  return {
+    total,
+    expr: `[[ ${total}${critfail} [${formula}] = ${parts}${trackerStr}]]`,
+  };
+}
+
+/**
+ * Transforms Beyond20 OGL Roll20 template macros (`&{template:atkdmg}`,
+ * `&{template:simple}`, `&{template:dmg}`, `&{template:atk}`) on campaigns
+ * where `#isOGL === "1"`, applying REROLL's exact dice rules, Crit modes,
+ * Chromatic Orb doubles + outliers, spell outliers, and Guidance (+1d4).
+ */
+export function transformBeyond20OglMacro(
+  rawMacro,
+  {
+    mode = "normal",
+    critThreshold = 20,
+    sortOrbDice = false,
+    guidance = false,
+    rng = Math.random,
+  } = {}
+) {
+  if (typeof rawMacro !== "string" || !/&\{template:(?:atkdmg|simple|dmg|atk)\}/i.test(rawMacro)) {
+    return { macro: rawMacro, transformed: false };
+  }
+
+  const lines = rawMacro.split(/\r?\n/);
+  let anyTransformed = false;
+  let lastIsCrit = false;
+  let lastWinningTotal = null;
+  let lastCardKind = "damage_or_card";
+
+  const outLines = lines.map((line) => {
+    const parsed = parseNamedRoll20Template(line);
+    if (!parsed) return line;
+
+    const getVal = (k) =>
+      parsed.fields.find((f) => f.key.toLowerCase() === k.toLowerCase())?.value || "";
+    const hasKey = (k) =>
+      parsed.fields.some((f) => f.key.toLowerCase() === k.toLowerCase());
+
+    const rawRname = getVal("rname");
+    const rname = rawRname.replace(/^\[([^\]]+)\]\([^)]*\)$/, "$1").trim();
+    const isChromaticOrb = /chromatic orb/i.test(rname);
+    const isSpell =
+      isChromaticOrb ||
+      hasKey("spelllevel") ||
+      hasKey("hldmg") ||
+      hasKey("innate") ||
+      /\b(?:fire bolt|poison spray|finger of death|fireball|eldritch blast|scorching ray|guiding bolt|inflict wounds|ray of frost|chill touch|shocking grasp|toll the dead|sacred flame|mind sliver|magic missile|burning hands|lightning bolt|disintegrate|blight|cone of cold|chain lightning|ice knife|witch bolt|shatter|thunderwave|moonbeam|spirit guardians|spiritual weapon|vampiric touch|call lightning|synaptic static|psychic lance|starry wisp|sorcerous burst)\b/i.test(
+        rname
+      );
+    const cardOutlierMode = isChromaticOrb ? "chromatic_orb" : isSpell ? "spell" : "none";
+
+    const isAttackBlock =
+      parsed.templateName === "atkdmg" ||
+      parsed.templateName === "atk" ||
+      getVal("attack") === "1" ||
+      getVal("dmg1flag") === "1";
+    const isSaveTitle = /\b(?:save|saving throw)\b/i.test(rname);
+    const isAbilityCheckBlock = !isAttackBlock && parsed.templateName === "simple" && !isSaveTitle;
+
+    let didChange = false;
+    let isCrit = false;
+    let winningTotal = null;
+
+    const working = parsed.fields.map((f) => ({ ...f }));
+    const setOrPush = (key, value) => {
+      const idx = working.findIndex((f) => f.key.toLowerCase() === key.toLowerCase());
+      if (idx !== -1) working[idx].value = value;
+      else working.push({ key, value });
+    };
+    const removeKeys = (keys) => {
+      const lower = new Set(keys.map((k) => k.toLowerCase()));
+      for (let i = working.length - 1; i >= 0; i--) {
+        if (lower.has(working[i].key.toLowerCase())) working.splice(i, 1);
+      }
+    };
+
+    // 1. Re-roll d20 row (r1 / r2)
+    if (hasKey("r1")) {
+      const r1Info = extractOglD20Formula(getVal("r1"));
+      if (r1Info) {
+        const { flatBonus, extraDice } = parseD20FormulaParts(r1Info.formula);
+        const d20Roller = isAttackBlock ? rollD20 : rollCheckD20;
+        const thresh = isAttackBlock ? clampInt(critThreshold, 18, 20, 20) : 20;
+
+        let effectiveMode = mode && mode !== "normal" ? mode : "normal";
+        if (effectiveMode === "normal") {
+          if (hasKey("advantage")) effectiveMode = "advantage";
+          else if (hasKey("disadvantage")) effectiveMode = "disadvantage";
+          else if (hasKey("always") && (hasKey("r3") || /\|/.test(getVal("r2")))) effectiveMode = "elven";
+          else if (hasKey("always") || hasKey("r2")) effectiveMode = "roll_twice";
+        }
+
+        const effectiveExtraDice = [...extraDice];
+        let addedGuidance = false;
+        if (
+          guidance &&
+          isAbilityCheckBlock &&
+          !effectiveExtraDice.some((d) => d.sign > 0 && d.count === 1 && d.sides === 4)
+        ) {
+          effectiveExtraDice.push({ sign: 1, count: 1, sides: 4 });
+          addedGuidance = true;
+        }
+        const rolledExtras = effectiveExtraDice.map((ex) => ({
+          ...ex,
+          dice: Array.from({ length: ex.count }, () => rollDamageDie(ex.sides, rng)),
+        }));
+
+        let dice = [];
+        let modeFlag = "normal";
+        switch (effectiveMode) {
+          case "advantage":
+            dice = [d20Roller(rng), d20Roller(rng)].sort((a, b) => b - a);
+            modeFlag = "advantage";
+            break;
+          case "elven":
+          case "elven2": {
+            dice = [d20Roller(rng), d20Roller(rng), d20Roller(rng)].sort((a, b) => b - a);
+            modeFlag = "always";
+            break;
+          }
+          case "disadvantage":
+            dice = [d20Roller(rng), d20Roller(rng)].sort((a, b) => a - b);
+            modeFlag = "disadvantage";
+            break;
+          case "roll_twice":
+            dice = [d20Roller(rng), d20Roller(rng)];
+            modeFlag = "always";
+            break;
+          case "crit1":
+            dice = [20];
+            modeFlag = "normal";
+            break;
+          case "crit2":
+            dice = [20, Math.min(thresh - 1, d20Roller(rng))];
+            modeFlag = "advantage";
+            break;
+          case "crit_twice":
+            dice = [20, Math.min(thresh - 1, d20Roller(rng))];
+            modeFlag = "always";
+            break;
+          default:
+            dice = [d20Roller(rng)];
+            modeFlag = "normal";
+        }
+
+        const b1 = formatOglD20RollBox(dice[0], flatBonus, rolledExtras, {
+          critThreshold: thresh,
+          includeTracker: r1Info.hasTracker,
+        });
+        removeKeys(["normal", "advantage", "disadvantage", "always", "r2", "r3"]);
+        setOrPush(modeFlag, "1");
+        setOrPush("r1", b1.expr);
+        if (dice.length > 1) {
+          const restBoxes = dice.slice(1).map((d) =>
+            formatOglD20RollBox(d, flatBonus, rolledExtras, {
+              critThreshold: thresh,
+              includeTracker: false,
+            }).expr
+          );
+          setOrPush("r2", restBoxes.join(" | "));
+        }
+
+        if (addedGuidance && hasKey("mod")) {
+          const curMod = getVal("mod");
+          if (curMod && !/\b1?d4\b/i.test(curMod)) {
+            setOrPush("mod", `${curMod} + 1d4`);
+          }
+        }
+
+        winningTotal = b1.total;
+        isCrit =
+          isAttackBlock &&
+          (modeFlag === "always"
+            ? dice.some((d) => d >= thresh)
+            : dice[0] >= thresh);
+        lastWinningTotal = winningTotal;
+        lastIsCrit = isCrit;
+        lastCardKind = isAttackBlock ? "attack" : "check";
+
+        if (hasKey("initiative") && winningTotal !== null) {
+          setOrPush("initiative", `[[${winningTotal} &{tracker}]]`);
+        }
+        didChange = true;
+      }
+    }
+
+    // 2. Re-roll damage & crit fields (dmg1, dmg2, crit1, crit2) preserving " | " and prefixes like "Crit: "
+    const replaceOglDamageField = (rawVal, { isCritKey = false, allowOrbDoubles = false } = {}) => {
+      const str = String(rawVal || "");
+      let out = "";
+      let pos = 0;
+      let changed = false;
+      let firstFormula = null;
+      let tokenIdx = 0;
+      while (pos < str.length) {
+        const start = str.indexOf("[[", pos);
+        if (start === -1) {
+          out += str.slice(pos);
+          break;
+        }
+        out += str.slice(pos, start);
+        let cur = start + 2;
+        let sq = 0;
+        let end = -1;
+        while (cur < str.length) {
+          if (str[cur] === "[") sq++;
+          else if (str[cur] === "]") {
+            if (sq === 0 && str[cur + 1] === "]") {
+              end = cur + 2;
+              break;
+            }
+            if (sq > 0) sq--;
+          }
+          cur++;
+        }
+        if (end === -1) {
+          out += str.slice(start);
+          break;
+        }
+        const token = str.slice(start, end);
+        const formula = extractOglDamageFormula(token);
+        const parsedF = formula ? parseDiceFormula(formula) : { terms: [] };
+        if (formula && parsedF.terms.length > 0) {
+          if (!firstFormula) firstFormula = formula;
+          const useOrbDoubles =
+            allowOrbDoubles &&
+            tokenIdx === 0 &&
+            parsedF.terms[0].sides === 8 &&
+            parsedF.terms[0].count >= 3;
+          const rolled = rollParsedDamage(formula, {
+            isCritDamage: isCritKey,
+            guaranteedDoubles: useOrbDoubles,
+            outlierMode: useOrbDoubles ? "chromatic_orb" : cardOutlierMode,
+            sortDice: useOrbDoubles && Boolean(sortOrbDice),
+            rng,
+          });
+          out += rolled.expr;
+          changed = true;
+        } else {
+          out += token;
+        }
+        tokenIdx++;
+        pos = end;
+      }
+      return { text: out, changed, firstFormula };
+    };
+
+    let dmg1Formula = null;
+    for (const keyName of ["dmg1", "dmg2", "crit1", "crit2"]) {
+      if (!hasKey(keyName)) continue;
+      const isCritKey = keyName.startsWith("crit");
+      const resField = replaceOglDamageField(getVal(keyName), {
+        isCritKey,
+        allowOrbDoubles: isChromaticOrb && keyName === "dmg1",
+      });
+      if (keyName === "dmg1" && resField.firstFormula) {
+        dmg1Formula = resField.firstFormula;
+      }
+      if (resField.changed) {
+        setOrPush(keyName, resField.text);
+        didChange = true;
+      }
+    }
+
+    // Ensure forced/rolled crits on atkdmg have crit1 damage populated
+    if (isCrit && parsed.templateName === "atkdmg" && dmg1Formula && !hasKey("crit1")) {
+      const rolledCrit = rollParsedDamage(dmg1Formula, {
+        isCritDamage: true,
+        outlierMode: cardOutlierMode,
+        sortDice: isChromaticOrb && Boolean(sortOrbDice),
+        rng,
+      });
+      if (rolledCrit.dice.length > 0) {
+        setOrPush("crit1", rolledCrit.expr);
+        didChange = true;
+      }
+    }
+
+    if (!didChange) return line;
+    anyTransformed = true;
+
+    let outSuffix = parsed.suffix;
+    if (winningTotal !== null && /&\{tracker\}/i.test(outSuffix)) {
+      outSuffix = outSuffix.replace(
+        /\[\[\s*-?\d+\s*&\{tracker\}\s*\]\]/i,
+        `[[${winningTotal} &{tracker}]]`
+      );
+    }
+
+    const parts = [`${parsed.prefix}${parsed.tplToken}`];
+    for (const f of working) {
+      parts.push(`{{${f.key}=${f.value}}}`);
+    }
+    return `${parts.join(" ")}${outSuffix}`;
+  });
+
+  if (!anyTransformed) {
+    return { macro: rawMacro, transformed: false };
+  }
+  return {
+    macro: outLines.join("\n"),
+    transformed: true,
+    isCrit: lastIsCrit,
+    cardKind: lastCardKind,
+    winningTotal: lastWinningTotal,
   };
 }

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "REROLL for beyond20",
-  "version": "0.8.1",
-  "version_name": "0.8.1-beta",
+  "version": "0.8.2",
+  "version_name": "0.8.2-beta",
   "description": "Universal 2024/2025 D&D Beyond & Beyond20 dice roller for Roll20 and Foundry VTT — compatible with all classes, subclasses, and live Beyond20 roll interception.",
   "permissions": [
     "storage",
@@ -12,6 +12,8 @@
   ],
   "host_permissions": [
     "*://app.roll20.net/*",
+    "*://*.roll20.net/*",
+    "*://1199271093882589195.discordsays.com/*",
     "*://*.dndbeyond.com/*",
     "*://*.forge-vtt.com/*",
     "*://*.moltenhosting.com/*",
@@ -46,7 +48,9 @@
   "content_scripts": [
     {
       "matches": [
-        "*://app.roll20.net/editor*"
+        "*://app.roll20.net/editor*",
+        "*://*.roll20.net/editor*",
+        "*://1199271093882589195.discordsays.com/*"
       ],
       "js": [
         "src/roll20-content.js"

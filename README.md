@@ -1,10 +1,14 @@
-# REROLL for beyond20 — Chrome Extension (`0.8.1-beta`)
+# REROLL for beyond20 — Chrome Extension (`0.8.2-beta`)
 
 A zero-build-step **Manifest V3 Chrome Extension** compatible with **all D&D Beyond classes, subclasses, and multiclass builds** under the **2024/2025 D&D ruleset** — supporting **both Roll20 and Foundry VTT** in the same browser window, both as a full-sheet companion roller AND as a **live Beyond20 roll interceptor**.
 
 **GitHub Repository:** https://github.com/jakemctigue/REROLL-Beyond20
 
-## Features (`0.8.1-beta`)
+## Features (`0.8.2-beta`)
+- **Resilient Roll20 Auto-Reattachment, Jumpgate Dispatch & Non-Starving Multi-VTT Routing:**
+  - Automatically re-injects and re-attaches `src/roll20-content.js` on already-open **Roll20** tabs (`app.roll20.net/editor`, `*.roll20.net/editor`, and Discord Activity Roll20 frames) immediately upon extension install, reload, or browser startup — no manual tab refresh required — and disables orphaned pre-reload click listeners automatically.
+  - Uses native `HTMLTextAreaElement` value setters + `input`/`change` dispatch for Jumpgate/React chat inputs.
+  - In `Auto` target mode, rolling from a Roll20 tab targets Roll20, rolling from a logged-in Foundry `/game` tab targets Foundry, and rolling from D&D Beyond or the Side Panel broadcasts to **both Roll20 and logged-in Foundry VTT** simultaneously (un-logged-in Foundry `/join` or `/setup` tabs never starve Roll20).
 - **Resilient Automatic D&D Beyond Tab Syncing:**
   - Matches **all** D&D Beyond character URLs (`/characters/<id>`, `/profile/<user>/characters/<id>`, `/campaigns/<id>/characters/<id>`), auto-syncs when opened next to a D&D Beyond tab, auto-reattaches after extension reload without needing a manual tab refresh, and fetches directly via Character Service v5 in the service worker so background-throttled or Memory-Saver-discarded D&D Beyond tabs still sync completely while you play in Foundry VTT or Roll20.
 - **Foundry VTT Compatibility (`V10`–`V14`) with Exact Beyond20 Parity:**
@@ -13,7 +17,7 @@ A zero-build-step **Manifest V3 Chrome Extension** compatible with **all D&D Bey
   - Builds real Foundry `Roll.fromData(...)` objects attached to `ChatMessage.create` (`author` + `style` on Foundry V12–V14; `user` + `type` on Foundry V10–V11) for native Foundry hover tooltips, dice sound, **Dice So Nice!** 3D dice, GM/Self whispers, and automatic **Combat Tracker** initiative updates.
   - **Live Beyond20 Interception in Foundry VTT:** Intercepts `Beyond20_Roll` and `Beyond20_RenderedRoll` events in capture phase when `Intercept Beyond20` is enabled, applying REROLL's exact dice rules, Crit modes, Chromatic Orb guaranteed doubles + outliers, spell outliers, and `+ Guidance (1d4)` automatically.
 - **Live Beyond20 Roll Interception in Roll20 (`Intercept Beyond20` — On by Default):**
-  - Automatically intercepts outgoing **Beyond20** `&{template:default}` chat posts in Roll20 before they send, rewriting every roll on the fly while preserving Beyond20's exact card layout, custom weapon names, Versatile `1-Hand`/`2-Hand` rows, conditional magic-item damages, embedded prose rolls in attack descriptions, and recalculated `Totals`:
+  - Automatically intercepts outgoing **Beyond20** chat posts in Roll20 — both **2024/Default (`&{template:default}`)** AND **OGL (`&{template:atkdmg}`, `&{template:simple}`, `&{template:dmg}`, `&{template:atk}`)** campaign templates — rewriting every roll on the fly while matching Beyond20's exact Roll20 card formatting, custom weapon names, Versatile `1-Hand`/`2-Hand` rows, conditional magic-item damages, multi-damage `|` separators, `"Crit: "` prefixes, embedded prose rolls in attack descriptions, and recalculated `Totals`:
     - **Attacks** → Best-of-2 `d20` (single die shown, kept `{box}` first, zero `1d0` markers) + honors your active **Crit / Advantage / Elven Accuracy** mode in REROLL (automatically generating `<Type> Critical Damage` & Combined Totals when a Crit triggers).
     - **Saves, Ability Checks, Skills & Initiative** → Best-of-3 `d20` (single die shown, Crit mode support, **`+ Guidance (1d4)`** toggle for Ability Checks, Skills & Initiative, and automatically updates Roll20's `[[total &{tracker}]]` / Foundry's Combat Tracker on Initiative).
     - **Damage & Healing** → Uncapped Best-of-3 per nominal die (1 kept face shown per die), with natural low-roll outliers on multi-die spells, **Chromatic Orb** 100% guaranteed doubles, and recalculated `Total Damage` / `Total 1-Handed Damage` / `Total 2-Handed Damage` / `Total Combined` rows.
@@ -29,8 +33,8 @@ A zero-build-step **Manifest V3 Chrome Extension** compatible with **all D&D Bey
 ## How to Load in Chrome (Unpacked)
 1. Clone or use `C:\Users\Jake\REROLL-Beyond20`.
 2. Open Chrome → `chrome://extensions` → enable **Developer mode**.
-3. Click **Load unpacked** → `C:\Users\Jake\REROLL-Beyond20` *(or click **Reload** to update to `0.8.1-beta`)*.
-4. Reload any open **Foundry VTT** (`/game`), **Roll20** (`app.roll20.net/editor`), and **D&D Beyond** (`dndbeyond.com/characters/*`) tabs.
+3. Click **Load unpacked** → `C:\Users\Jake\REROLL-Beyond20` *(or click **Reload** to update to `0.8.2-beta`)*.
+4. Already-open Roll20, Foundry VTT, and D&D Beyond tabs auto-reattach on reload *(if a tab was opened before granting host permissions, refresh it once)*.
 
 ## Running Automated Verification Tests
 ```powershell

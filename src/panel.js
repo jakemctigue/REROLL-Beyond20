@@ -571,7 +571,11 @@ async function deliverMacroResult(result) {
   });
 
   let deliveryLabel =
-    sendRes?.vtt === "fvtt" ? "Sent to Foundry" : "Sent to Roll20";
+    sendRes?.vtt === "both"
+      ? "Sent to Roll20 + Foundry"
+      : sendRes?.vtt === "fvtt"
+        ? "Sent to Foundry"
+        : "Sent to Roll20";
   if (!sendRes || !sendRes.ok) {
     const copied = await copyToClipboard(result.macro);
     if (sendRes?.reason === "FVTT_NOT_LOGGED_IN") {
@@ -586,7 +590,11 @@ async function deliverMacroResult(result) {
   } else {
     el.btnStatus.className = "status-pill status-connected";
     el.btnStatus.textContent =
-      sendRes.vtt === "fvtt" ? "Foundry Connected" : "Roll20 Connected";
+      sendRes.vtt === "both"
+        ? "Foundry + Roll20"
+        : sendRes.vtt === "fvtt"
+          ? "Foundry Connected"
+          : "Roll20 Connected";
   }
 
   rollHistory.unshift({

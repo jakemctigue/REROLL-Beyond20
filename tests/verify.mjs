@@ -30,6 +30,7 @@ import {
   rollWeaponAttack,
   transformBeyond20FvttRequest,
   transformBeyond20Macro,
+  transformBeyond20OglMacro,
 } from "../src/dice-engine.mjs";
 import { postPayloadToFoundry } from "../src/fvtt-page.js";
 import {
@@ -100,18 +101,27 @@ function assertCleanMacro(macro, ctx) {
   }
 }
 
-// 1. Manifest V3 v0.8.1-beta (REROLL for beyond20) & PNG Icons validation
+// 1. Manifest V3 v0.8.2-beta (REROLL for beyond20) & PNG Icons validation
 {
   const manifestPath = path.join(rootDir, "manifest.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   assert.equal(manifest.manifest_version, 3, "manifest_version must be 3");
   assert.equal(manifest.name, "REROLL for beyond20", "manifest.name must be REROLL for beyond20");
-  assert.equal(manifest.version, "0.8.1", "manifest.version must be 0.8.1");
-  assert.equal(manifest.version_name, "0.8.1-beta", "manifest.version_name must be 0.8.1-beta");
+  assert.equal(manifest.version, "0.8.2", "manifest.version must be 0.8.2");
+  assert.equal(manifest.version_name, "0.8.2-beta", "manifest.version_name must be 0.8.2-beta");
   assert.match(manifest.version, /^\d+(\.\d+){0,3}$/, "MV3 version must be numeric dot-separated");
   assert.ok(
     (manifest.permissions || []).includes("scripting"),
-    "manifest.json permissions must include scripting for Foundry VTT & DDB tab auto-attach"
+    "manifest.json permissions must include scripting for Roll20, Foundry VTT & DDB tab auto-attach"
+  );
+  assert.ok(
+    (manifest.content_scripts || []).some(
+      (cs) =>
+        (cs.js || []).includes("src/roll20-content.js") &&
+        (cs.matches || []).includes("*://*.roll20.net/editor*") &&
+        (cs.matches || []).includes("*://1199271093882589195.discordsays.com/*")
+    ),
+    "manifest.json content_scripts must match *://*.roll20.net/editor* and Discord Activity Roll20 frames"
   );
   assert.ok(
     (manifest.content_scripts || []).some((cs) => (cs.js || []).includes("src/fvtt-content.js")),
@@ -164,7 +174,7 @@ function assertCleanMacro(macro, ctx) {
       assert.equal(buf[3], 0x47, `${rel} invalid PNG byte 3`);
     }
   }
-  console.log("[PASS] Manifest V3 v0.8.1-beta (REROLL for beyond20) structure, D&D Beyond & Foundry VTT scripts, web_accessible_resources, and PNG icons verified.");
+  console.log("[PASS] Manifest V3 v0.8.2-beta (REROLL for beyond20) structure, Roll20, D&D Beyond & Foundry VTT scripts, web_accessible_resources, and PNG icons verified.");
 }
 
 // 2. Monte Carlo verification: Best-of-2 d20, Uncapped Best-of-3 Damage, 100% Chromatic Orb Doubles
@@ -2076,6 +2086,155 @@ function assertCleanMacro(macro, ctx) {
   assert.equal(resPublicFallback.characterName, "Sassette");
 
   console.log("[PASS] D&D Beyond multi-URL detection, API-only background/discarded tab sync, and bearer-to-public fallback verified.");
+}
+
+// 13. Roll20 Beyond20 Default (2024 Sheet) + OGL Template Interception Parity
+{
+  // 13a. REROLL generated Roll20 macros & `&{template:default}` interception stay strictly clean `&{template:default}` (zero 1d0/kh/~)
+  const wizStats = computeCharacterStats({ level: 5, spellAbility: "INT", spellScore: 18 });
+  const rOrb = rollSpell({
+    spellId: "chromatic_orb",
+    stats: wizStats,
+    characterName: "Sassette",
+    mode: "crit2",
+    slotLevel: 2,
+    damageType: "Thunder",
+  });
+  assertCleanMacro(rOrb.macro, "v0.8.2 REROLL default-template Chromatic Orb crit2");
+
+  const b20DefaultOrb =
+    "&{template:default} {{name=Sassette}} {{Source=1st Level Evocation}} {{Range=90ft.}} {{Chromatic Orb={[[ 17 [1d20 + 7] = (10) + 7]]} | [[ 12 [1d20 + 7] = (5) + 7]]}} {{Thunder Damage=[[ 14 [4d8] = (2 + 4 + 3 + 5)]]}}";
+  const txDefaultOrb = transformBeyond20Macro(b20DefaultOrb, { mode: "crit2", critThreshold: 20 });
+  assert.equal(txDefaultOrb.transformed, true);
+  assert.equal(txDefaultOrb.isCrit, true);
+  assertCleanMacro(txDefaultOrb.macro, "v0.8.2 intercepted default-template Chromatic Orb crit2");
+  assert.ok(txDefaultOrb.macro.includes("{{Thunder Critical Damage=[["));
+
+  // 13b. Raw Beyond20 OGL `&{template:atkdmg}` routed automatically via `transformBeyond20Macro`
+  const oglRawAtk =
+    "&{template:atkdmg} {{charname=Sassette}} {{rname=Rapier}} {{mod=+7}} {{normal=1}} {{r1=[[1d20cs>20 + 7]]}} {{attack=1}} {{damage=1}} {{dmg1flag=1}} {{dmg1=[[1d8 + 4]]}} {{dmg1type=Piercing}}";
+  const txOglRaw = transformBeyond20Macro(oglRawAtk, { mode: "normal", critThreshold: 20 });
+  assert.equal(txOglRaw.transformed, true);
+  assert.ok(txOglRaw.macro.includes("&{template:atkdmg}"), `Must keep OGL atkdmg template: ${txOglRaw.macro}`);
+  assertBalanced(txOglRaw.macro, "OGL raw atkdmg");
+  assert.ok(!txOglRaw.macro.includes("kh") && !txOglRaw.macro.includes("~"), "No kh or ~ in OGL macro");
+  assert.match(txOglRaw.macro, /\{\{r1=\[\[\s*\d+(?:\s*\+\s*1d0cs>[01]cf>[01])?\s*\[1d20 \+ 7\] = \(\d+\) \+ 7\]\]\}\}/);
+  assert.match(txOglRaw.macro, /\{\{dmg1=\[\[\s*\d+\s*\[1d8 \+ 4\] = \([1-8]\) \+ 4\]\]\}\}/);
+
+  // 13c. Digital Dice pre-rolled OGL `&{template:atkdmg}` with multi-damage ` | ` separator and `"Crit: "` prefix preserved
+  const oglMultiDmg =
+    "&{template:atkdmg} {{charname=Saer Zanshin}} {{rname=Rao, Holy Avenger}} {{mod=+15}} {{always=1}} {{r1=[[ 26 [1d20 + 15] = (11) + 15]]}} {{r2=[[ 22 [1d20 + 15] = (7) + 15]]}} {{attack=1}} {{damage=1}} {{dmg1flag=1}} {{dmg1=[[ 13 [1d8 + 10] = (3) + 10]]}} {{dmg1type=Slashing}} {{dmg2flag=1}} {{dmg2=[[ 10 [2d10] = (4 + 6)]] | [[ 4 [1d8] = (4)]]}} {{dmg2type=Radiant | Radiant}} {{crit1=Crit: [[ 4 [1d8] = (4)]]}} {{crit2=Crit: [[ 9 [2d10] = (3 + 6)]] | [[ 5 [1d8] = (5)]]}}";
+  const txOglMulti = transformBeyond20OglMacro(oglMultiDmg, { mode: "normal", critThreshold: 20 });
+  assert.equal(txOglMulti.transformed, true);
+  assertBalanced(txOglMulti.macro, "OGL multi-damage atkdmg");
+  assert.match(
+    txOglMulti.macro,
+    /\{\{dmg2=\[\[\s*\d+\s*\[2d10\] = \(\d+ \+ \d+\)\]\] \| \[\[\s*\d+\s*\[1d8\] = \(\d+\)\]\]\}\}/,
+    `Must preserve " | " multi-damage separator in dmg2: ${txOglMulti.macro}`
+  );
+  assert.match(
+    txOglMulti.macro,
+    /\{\{crit1=Crit: \[\[\s*\d+\s*\[1d8\] = \(\d+\)\]\]\}\}/,
+    `Must preserve "Crit: " prefix in crit1: ${txOglMulti.macro}`
+  );
+  assert.match(
+    txOglMulti.macro,
+    /\{\{crit2=Crit: \[\[\s*\d+\s*\[2d10\] = \(\d+ \+ \d+\)\]\] \| \[\[\s*\d+\s*\[1d8\] = \(\d+\)\]\]\}\}/,
+    `Must preserve "Crit: " and " | " in crit2: ${txOglMulti.macro}`
+  );
+
+  // 13d. 500x Beyond20 OGL Chromatic Orb (Slot 2 = 4d8) -> 100% guaranteed doubles + >=1 low d8 (2–3) outlier
+  const oglOrb =
+    "&{template:atkdmg} {{charname=Sassette}} {{rname=Chromatic Orb}} {{spelllevel=2}} {{mod=+7}} {{normal=1}} {{r1=[[1d20cs>20 + 7]]}} {{attack=1}} {{damage=1}} {{dmg1flag=1}} {{dmg1=[[4d8]]}} {{dmg1type=Cold}}";
+  for (let i = 0; i < 500; i++) {
+    const txOrb = transformBeyond20Macro(oglOrb, { mode: "normal", sortOrbDice: i % 2 === 0 });
+    assert.equal(txOrb.transformed, true);
+    assertBalanced(txOrb.macro, `OGL Chromatic Orb #${i}`);
+    const m = txOrb.macro.match(/\{\{dmg1=\[\[\s*\d+\s*\[4d8\] = \(([^)]+)\)\]\]\}\}/);
+    assert.ok(m, `Missing OGL Chromatic Orb 4d8 breakdown: ${txOrb.macro}`);
+    const faces = m[1].split("+").map((x) => parseInt(x.trim(), 10));
+    assert.equal(faces.length, 4);
+    assert.ok(new Set(faces).size < 4, `OGL Chromatic Orb missing doubles: ${faces}`);
+    assert.ok(faces.some((f) => f === 2 || f === 3), `OGL Slot 2 Chromatic Orb missing 2–3 low outlier: ${faces}`);
+  }
+
+  // 13e. Forced `crit1` on non-crit OGL `&{template:atkdmg}` adds OGL `1d0cs>0cf>1` crit flag AND auto-generates `crit1`
+  const txOglCrit = transformBeyond20Macro(oglRawAtk, { mode: "crit1", critThreshold: 20 });
+  assert.equal(txOglCrit.transformed, true);
+  assert.equal(txOglCrit.isCrit, true);
+  assertBalanced(txOglCrit.macro, "OGL forced crit1");
+  assert.ok(
+    txOglCrit.macro.includes("{{r1=[[ 27 + 1d0cs>0cf>1 [1d20 + 7] = (20) + 7]]}}"),
+    `OGL crit1 must emit Beyond20 OGL crit marker + 1d0cs>0cf>1: ${txOglCrit.macro}`
+  );
+  assert.match(
+    txOglCrit.macro,
+    /\{\{crit1=\[\[\s*\d+\s*\[1d8\] = \([1-8]\)\]\]\}\}/,
+    `OGL forced crit1 must auto-populate crit1 damage: ${txOglCrit.macro}`
+  );
+
+  // 13f. Elven Accuracy on OGL `&{template:atkdmg}` matches Beyond20 `handleOGLRenderedRoll` (`{{always=1}}` + `{{r2=box2 | box3}}`)
+  const txOglElven = transformBeyond20Macro(oglRawAtk, { mode: "elven", critThreshold: 20 });
+  assert.equal(txOglElven.transformed, true);
+  assertBalanced(txOglElven.macro, "OGL Elven Accuracy");
+  assert.ok(txOglElven.macro.includes("{{always=1}}"), `OGL Elven must set always=1: ${txOglElven.macro}`);
+  assert.match(
+    txOglElven.macro,
+    /\{\{r2=\[\[\s*\d+(?:\s*\+\s*1d0cs>[01]cf>[01])?\s*\[1d20 \+ 7\] = \(\d+\) \+ 7\]\] \| \[\[\s*\d+(?:\s*\+\s*1d0cs>[01]cf>[01])?\s*\[1d20 \+ 7\] = \(\d+\) \+ 7\]\]\}\}/,
+    `OGL Elven must put 2nd and 3rd rolls in r2 joined by ' | ': ${txOglElven.macro}`
+  );
+  // Incoming Elven Accuracy OGL macro stays 3-die when REROLL mode is normal
+  const txOglElvenPreserve = transformBeyond20Macro(txOglElven.macro, { mode: "normal" });
+  assert.ok(txOglElvenPreserve.macro.includes("{{always=1}}") && /\{\{r2=[^}]+\|[^}]+\}\}/.test(txOglElvenPreserve.macro));
+
+  // 13g. OGL `&{template:simple}` Skill & Initiative with `+ Guidance (1d4)` + `&{tracker}`, and Saving Throw ignoring Guidance
+  const oglSkill =
+    "&{template:simple} {{charname=Sassette}} {{rname=Perception}} {{mod=+5}} {{normal=1}} {{r1=[[1d20 + 5]]}}";
+  const txOglSkillG = transformBeyond20Macro(oglSkill, { mode: "normal", guidance: true });
+  assert.equal(txOglSkillG.transformed, true);
+  assert.equal(txOglSkillG.cardKind, "check");
+  assertBalanced(txOglSkillG.macro, "OGL simple skill + Guidance");
+  assert.ok(txOglSkillG.macro.includes("{{mod=+5 + 1d4}}"), `OGL skill mod must append + 1d4: ${txOglSkillG.macro}`);
+  assert.match(txOglSkillG.macro, /\[1d20 \+ 5 \+ 1d4\] = \(\d+\) \+ 5 \+ \([1-4]\)/);
+
+  const oglInitInline =
+    "&{template:simple} {{charname=Sassette}} {{rname=Initiative}} {{mod=+3}} {{normal=1}} {{r1=[[1d20 + 3 &{tracker}]]}}";
+  const txOglInitInline = transformBeyond20Macro(oglInitInline, { mode: "normal", guidance: true });
+  assert.equal(txOglInitInline.transformed, true);
+  assertBalanced(txOglInitInline.macro, "OGL simple inline tracker initiative + Guidance");
+  assert.ok(txOglInitInline.macro.includes("&{tracker}]]}}"), `OGL inline tracker must be preserved: ${txOglInitInline.macro}`);
+  assert.ok(txOglInitInline.macro.includes("[1d20 + 3 + 1d4]"));
+
+  const oglInitField =
+    "&{template:simple} {{charname=Sassette}} {{rname=Initiative}} {{mod=+3}} {{normal=1}} {{r1=[[ 10 [1d20 + 3] = (7) + 3]]}} {{initiative=[[10 &{tracker}]]}}";
+  const txOglInitField = transformBeyond20Macro(oglInitField, { mode: "normal", guidance: true });
+  assert.equal(txOglInitField.transformed, true);
+  assert.ok(
+    txOglInitField.macro.includes(`{{initiative=[[${txOglInitField.winningTotal} &{tracker}]]}}`),
+    `OGL initiative field must update to ${txOglInitField.winningTotal}: ${txOglInitField.macro}`
+  );
+
+  const oglSave =
+    "&{template:simple} {{charname=Sassette}} {{rname=Wisdom Save}} {{mod=+4}} {{normal=1}} {{r1=[[1d20 + 4]]}}";
+  const txOglSaveNoG = transformBeyond20Macro(oglSave, { mode: "normal", guidance: true });
+  assert.equal(txOglSaveNoG.transformed, true);
+  assert.ok(!txOglSaveNoG.macro.includes("1d4"), `OGL Saving Throw must ignore Guidance: ${txOglSaveNoG.macro}`);
+
+  // 13h. OGL `&{template:dmg}` spell damage (Finger of Death 7d8 + 30 -> >=2 low d8s in 2–3)
+  const oglFod =
+    "&{template:dmg} {{charname=Sassette}} {{rname=Finger of Death}} {{spelllevel=7}} {{damage=1}} {{dmg1flag=1}} {{dmg1=[[7d8 + 30]]}} {{dmg1type=Necrotic}}";
+  for (let i = 0; i < 200; i++) {
+    const txFod = transformBeyond20Macro(oglFod, { mode: "normal" });
+    assert.equal(txFod.transformed, true);
+    assertBalanced(txFod.macro, `OGL Finger of Death #${i}`);
+    const m = txFod.macro.match(/\[7d8 \+ 30\] = \(([^)]+)\) \+ 30/);
+    assert.ok(m, `Expected OGL 7d8 + 30 breakdown: ${txFod.macro}`);
+    const faces = m[1].split("+").map((x) => parseInt(x.trim(), 10));
+    assert.equal(faces.length, 7);
+    assert.ok(faces.filter((d) => d === 2 || d === 3).length >= 2, `OGL Finger of Death missing >=2 low d8s: ${faces}`);
+  }
+
+  console.log("[PASS] Roll20 Beyond20 Default (2024) + OGL (atkdmg/simple/dmg) template interception parity verified.");
 }
 
 console.log("ALL TESTS PASSED");

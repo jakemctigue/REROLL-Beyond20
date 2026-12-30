@@ -1,11 +1,12 @@
 /**
- * REROLL for beyond20 — Roll20 Chat Content Script & Live Beyond20 Roll Interceptor (v0.6.0-beta)
+ * REROLL for beyond20 — Roll20 Chat Content Script & Live Beyond20 Roll Interceptor (v0.8.2-beta)
  *
  * 1. Bridges REROLL's popup, side panel, and D&D Beyond drawer to Roll20's #textchat-input.
- * 2. Intercepts outgoing Beyond20 `&{template:default}` chat posts in capture phase BEFORE
- *    Roll20's bubble-phase click handler reads textarea.value, rewriting them synchronously
+ * 2. Intercepts outgoing Beyond20 `&{template:default}` AND OGL `&{template:atkdmg}` /
+ *    `&{template:simple}` / `&{template:dmg}` / `&{template:atk}` chat posts in capture phase
+ *    BEFORE Roll20's bubble-phase click handler reads textarea.value, rewriting them synchronously
  *    with REROLL's Best-of-2 attack d20s, Best-of-3 saves/checks/damage, Crit modes,
- *    Chromatic Orb guaranteed doubles, and recalculated Totals.
+ *    Chromatic Orb guaranteed doubles, spell outliers, Guidance (+1d4), and recalculated Totals.
  */
 
 (function initRoll20Bridge() {
@@ -23,6 +24,14 @@
     guidance: false,
   };
 
+  function isContextAlive() {
+    try {
+      return typeof chrome !== "undefined" && Boolean(chrome.runtime?.id);
+    } catch {
+      return false;
+    }
+  }
+
   function applyStoredState(stored) {
     if (!stored || typeof stored !== "object") return;
     liveSettings = {
@@ -35,11 +44,12 @@
   }
 
   try {
-    if (typeof chrome !== "undefined" && chrome.storage?.local) {
+    if (isContextAlive() && chrome.storage?.local) {
       chrome.storage.local.get([STORAGE_KEY], (res) => {
         if (res && res[STORAGE_KEY]) applyStoredState(res[STORAGE_KEY]);
       });
       chrome.storage.onChanged?.addListener((changes, area) => {
+        if (!isContextAlive()) return;
         if (area === "local" && changes[STORAGE_KEY]?.newValue) {
           applyStoredState(changes[STORAGE_KEY].newValue);
         }
@@ -51,13 +61,15 @@
 
   // Preload pure dice engine immediately so capture-phase interception runs synchronously
   try {
-    import(chrome.runtime.getURL("src/dice-engine.mjs"))
-      .then((mod) => {
-        diceEngine = mod;
-      })
-      .catch((err) => {
-        console.warn("REROLL for beyond20: failed to preload dice-engine.mjs", err);
-      });
+    if (isContextAlive()) {
+      import(chrome.runtime.getURL("src/dice-engine.mjs"))
+        .then((mod) => {
+          diceEngine = mod;
+        })
+        .catch((err) => {
+          console.warn("REROLL for beyond20: failed to preload dice-engine.mjs", err);
+        });
+    }
   } catch {
     // Ignore dynamic import errors in non-extension contexts
   }
@@ -72,16 +84,36 @@
     return { chat, textarea, button, speakingas };
   }
 
-  function isBeyond20RenderedRoll(raw) {
-    if (typeof raw !== "string") return false;
-    if (!raw.includes("&{template:default}")) return false;
-    return /\[\[\s*-?\d+(?:\s*\+\s*1d0cs>[01]cf>[01])?\s*\[[^\]]+\]\s*=/.test(raw);
+  function setTextareaValue(textarea, value) {
+    const nativeSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLTextAreaElement?.prototype || {},
+      "value"
+    )?.set;
+    if (typeof nativeSetter === "function") {
+      nativeSetter.call(textarea, value);
+    } else {
+      textarea.value = value;
+    }
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    textarea.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  function isBeyond20Roll20Macro(raw) {
+    if (typeof raw !== "string" || !raw.includes("[[")) return false;
+    if (raw.includes("&{template:default}")) {
+      return /\[\[\s*-?\d+(?:\s*\+\s*1d0cs>[01]cf>[01])?\s*\[[^\]]+\]\s*=/.test(raw);
+    }
+    if (/&\{template:(?:atkdmg|simple|dmg|atk)\}/i.test(raw)) {
+      return true;
+    }
+    return false;
   }
 
   // Capture-phase listener runs BEFORE Roll20's bubble-phase #textchat-input button click handler
   window.addEventListener(
     "click",
     (ev) => {
+      if (!isContextAlive()) return;
       if (isInternalRerollPost) return;
       if (liveSettings.interceptBeyond20 === false) return;
       if (!diceEngine || typeof diceEngine.transformBeyond20Macro !== "function") return;
@@ -92,12 +124,12 @@
       if (target !== controls.button && !controls.button.contains(target)) return;
 
       const raw = controls.textarea.value;
-      if (!isBeyond20RenderedRoll(raw)) return;
+      if (!isBeyond20Roll20Macro(raw)) return;
 
       try {
         const result = diceEngine.transformBeyond20Macro(raw, liveSettings);
         if (result && result.transformed && result.macro) {
-          controls.textarea.value = result.macro;
+          setTextareaValue(controls.textarea, result.macro);
         }
       } catch (err) {
         console.warn("REROLL for beyond20: Beyond20 intercept error", err);
@@ -132,9 +164,7 @@
       }
     }
 
-    textarea.value = message;
-    textarea.dispatchEvent(new Event("input", { bubbles: true }));
-    textarea.dispatchEvent(new Event("change", { bubbles: true }));
+    setTextareaValue(textarea, message);
     try {
       isInternalRerollPost = true;
       button.click();
@@ -142,8 +172,7 @@
       isInternalRerollPost = false;
     }
 
-    textarea.value = oldText;
-    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    setTextareaValue(textarea, oldText);
     if (speakingas && oldSpeakingAs !== null) {
       speakingas.value = oldSpeakingAs;
       speakingas.dispatchEvent(new Event("change", { bubbles: true }));
@@ -153,14 +182,18 @@
   }
 
   chrome.runtime.onMessage.addListener((req, _sender, sendResponse) => {
-    if (!req || typeof req !== "object") return false;
+    if (!isContextAlive() || !req || typeof req !== "object") return false;
 
     if (req.type === "PING_ROLL20_CHAT") {
       if (!findChatControls()) {
         // Do NOT call sendResponse from frames that lack #textchat-input
         return false;
       }
-      sendResponse({ ok: true, frameUrl: location.href });
+      sendResponse({
+        ok: true,
+        frameUrl: location.href,
+        engineReady: Boolean(diceEngine),
+      });
       return true;
     }
 
